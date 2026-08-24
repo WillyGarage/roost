@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -34,6 +35,9 @@ public partial class PaletteWindow : Window
         /// <summary>The desktop list. Everything starts and returns here.</summary>
         Desktops,
 
+        /// <summary>Live title search over open windows on every desktop.</summary>
+        Windows,
+
         /// <summary>Editing one desktop's name in the search box.</summary>
         Rename,
 
@@ -44,6 +48,19 @@ public partial class PaletteWindow : Window
     private sealed class Row
     {
         public string Display { get; init; } = "";
+
+        /// <summary>Secondary line used by window results.</summary>
+        public string Detail { get; init; } = "";
+
+        /// <summary>Title fragments used to accent the literal window-title match.</summary>
+        public string BeforeMatch { get; init; } = "";
+        public string Match { get; init; } = "";
+        public string AfterMatch { get; init; } = "";
+
+        public bool IsWindow { get; init; }
+
+        /// <summary>Set on window-search rows.</summary>
+        public IntPtr WindowHandle { get; init; }
 
         /// <summary>Status words: current, recent, window is here.</summary>
         public string Badge { get; init; } = "";
@@ -112,6 +129,7 @@ public partial class PaletteWindow : Window
         ShowDesktopStage(preserveQuery: false);
 
         PreviewKeyDown += OnKey;
+        PreviewTextInput += OnTextInput;
         Deactivated += (_, _) => Cancel();
     }
 
@@ -226,6 +244,7 @@ public partial class PaletteWindow : Window
         keys.Add("Ctrl+↑ Ctrl+↓  reorder");
         keys.Add("Alt+Delete  delete");
         keys.Add("type a new name  create");
+        keys.Add("/  find a window");
         keys.Add("Esc  cancel");
 
         FooterText.Text = string.Join("      ", keys);
@@ -234,6 +253,25 @@ public partial class PaletteWindow : Window
 
         if (select is not null)
             SelectDesktop(select.Value);
+
+        Query.Focus();
+        Keyboard.Focus(Query);
+    }
+
+    private void ShowWindowStage()
+    {
+        _stage = Stage.Windows;
+
+        HeaderText.Text = "Find an open window by title:";
+        FooterText.Text = "type  filter titles      ↑ ↓  choose      Enter  go to window      " +
+                          "Backspace over /  desktops      Esc  desktops";
+
+        _suppressFilter = true;
+        Query.Text = "/";
+        Query.CaretIndex = Query.Text.Length;
+        _suppressFilter = false;
+
+        ApplyWindowFilter("");
 
         Query.Focus();
         Keyboard.Focus(Query);
@@ -397,6 +435,134 @@ public partial class PaletteWindow : Window
             Items.SelectedIndex = 0;
     }
 
+    /// <summary>
+    /// Re-enumerates on every edit so closed windows disappear and changing page titles
+    /// are searched as they are now, not as they were when the palette opened. Window
+    /// counts are small enough that this needs no debounce.
+    /// </summary>
+    private void ApplyWindowFilter(string query)
+    {
+        var selectedHandle = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+        var desktops = _desktops.List().ToDictionary(d => d.Id);
+        var current = _desktops.GetCurrentDesktopId(_captured);
+        var rows = new List<Row>();
+        var zOrder = 0;
+
+        foreach (var hWnd in Native.GetUserWindows())
+        {
+            Native.GetWindowThreadProcessId(hWnd, out var processId);
+
+            // The palette and Help window are navigation surfaces, not destinations.
+            if (processId == (uint)Environment.ProcessId)
+                continue;
+
+            var desktopId = _desktops.GetWindowDesktopId(hWnd);
+
+            if (desktopId is null || !desktops.TryGetValue(desktopId.Value, out var desktop))
+                continue;
+
+            // On the current desktop a cloaked window is a suspended ghost. On every
+            // other desktop cloaking is simply how Windows keeps the real window hidden.
+            if (desktopId == current && Native.IsCloaked(hWnd) != 0)
+                continue;
+
+            var title = Native.GetWindowTitle(hWnd);
+            var matchAt = query.Length == 0
+                ? 0
+                : title.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+
+            if (matchAt < 0)
+                continue;
+
+            var score = query.Length == 0
+                ? 0
+                : matchAt == 0
+                    ? 9_000 - title.Length
+                    : 7_000 - matchAt * 10 - title.Length;
+
+            var (before, match, after) = WindowTitleParts(title, query, matchAt);
+
+            rows.Add(new Row
+            {
+                IsWindow = true,
+                WindowHandle = hWnd,
+                DesktopId = desktopId,
+                Display = title,
+                Detail = $"{ApplicationName(hWnd)}  ·  {desktop.Index + 1}. {desktop.DisplayName}",
+                Badge = desktopId == current ? "current" : "",
+                BeforeMatch = before,
+                Match = match,
+                AfterMatch = after,
+                Index = zOrder++,
+                Score = score
+            });
+        }
+
+        rows = query.Length == 0
+            ? rows.OrderBy(r => r.Index).ToList()
+            : rows.OrderByDescending(r => r.Score).ThenBy(r => r.Index).ToList();
+
+        if (rows.Count == 0)
+        {
+            Items.ItemsSource = new List<Row>
+            {
+                new()
+                {
+                    Selectable = false,
+                    Display = query.Length == 0
+                        ? "No open windows were found."
+                        : $"No open windows contain “{query}”."
+                }
+            };
+            Items.SelectedIndex = -1;
+            return;
+        }
+
+        Items.ItemsSource = rows;
+
+        var keep = selectedHandle == IntPtr.Zero
+            ? -1
+            : rows.FindIndex(r => r.WindowHandle == selectedHandle);
+
+        Items.SelectedIndex = keep >= 0 ? keep : 0;
+        Items.ScrollIntoView(rows[Items.SelectedIndex]);
+    }
+
+    /// <summary>Keeps the literal match visible even when its title prefix is very long.</summary>
+    private static (string Before, string Match, string After) WindowTitleParts(
+        string title, string query, int matchAt)
+    {
+        if (query.Length == 0)
+            return (title, "", "");
+
+        var before = title[..matchAt];
+
+        if (before.Length > 48)
+            before = "…" + before[^47..];
+
+        return (before, title.Substring(matchAt, query.Length), title[(matchAt + query.Length)..]);
+    }
+
+    private static string ApplicationName(IntPtr hWnd)
+    {
+        try
+        {
+            Native.GetWindowThreadProcessId(hWnd, out var processId);
+
+            if (processId == 0)
+                return "app";
+
+            using var process = Process.GetProcessById((int)processId);
+            return process.ProcessName;
+        }
+        catch
+        {
+            // Process identity is supporting context; a protected or exiting process
+            // should not make its otherwise usable window disappear from search.
+            return "app";
+        }
+    }
+
     /// <summary>Strips the leading "12.  " position prefix so filtering matches names only.</summary>
     private static string NameFromDisplay(string display)
     {
@@ -448,6 +614,15 @@ public partial class PaletteWindow : Window
     // input
     // -----------------------------------------------------------------------
 
+    private void OnTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (_stage == Stage.Desktops && Query.Text.Length == 0 && e.Text == "/")
+        {
+            e.Handled = true;
+            ShowWindowStage();
+        }
+    }
+
     private void OnQueryChanged(object sender, TextChangedEventArgs e)
     {
         if (_suppressFilter)
@@ -457,6 +632,13 @@ public partial class PaletteWindow : Window
         {
             case Stage.Desktops:
                 ApplyFilter(Query.Text);
+                break;
+
+            case Stage.Windows:
+                if (Query.Text.StartsWith('/'))
+                    ApplyWindowFilter(Query.Text[1..]);
+                else
+                    ShowDesktopStage(preserveQuery: false);
                 break;
 
             case Stage.DeleteChooseTarget:
@@ -476,7 +658,13 @@ public partial class PaletteWindow : Window
         e.Handled = true;
 
         if (_stage == Stage.DeleteChooseTarget)
+        {
             CommitDelete();
+        }
+        else if (_stage == Stage.Windows)
+        {
+            OpenSelectedWindow();
+        }
         else if (_stage == Stage.Desktops)
         {
             var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
@@ -501,10 +689,20 @@ public partial class PaletteWindow : Window
         {
             e.Handled = true;
 
-            if (_stage == Stage.Desktops)
-                Cancel();
-            else
-                ShowDesktopStage(preserveQuery: false, select: _subject);
+            switch (_stage)
+            {
+                case Stage.Desktops:
+                    Cancel();
+                    break;
+
+                case Stage.Windows:
+                    ShowDesktopStage(preserveQuery: false);
+                    break;
+
+                default:
+                    ShowDesktopStage(preserveQuery: false, select: _subject);
+                    break;
+            }
 
             return;
         }
@@ -527,6 +725,14 @@ public partial class PaletteWindow : Window
         {
             case Stage.Desktops:
                 OnDesktopKey(e, key, ctrl, alt);
+                break;
+
+            case Stage.Windows:
+                if (key == Key.Enter)
+                {
+                    e.Handled = true;
+                    OpenSelectedWindow();
+                }
                 break;
 
             case Stage.Rename:
@@ -607,6 +813,41 @@ public partial class PaletteWindow : Window
     // -----------------------------------------------------------------------
     // actions
     // -----------------------------------------------------------------------
+
+    private void OpenSelectedWindow()
+    {
+        if (_closing || Items.SelectedItem is not Row { IsWindow: true } row)
+            return;
+
+        // The live filter normally removes closed windows. Check once more before hiding
+        // so a close between the last keystroke and Enter can be repaired in place.
+        if (!Native.IsWindow(row.WindowHandle) || Native.GetWindowTitle(row.WindowHandle).Length == 0)
+        {
+            _reportError("That window closed while it was selected.");
+            ApplyWindowFilter(Query.Text.StartsWith('/') ? Query.Text[1..] : Query.Text);
+            return;
+        }
+
+        _closing = true;
+        Hide();
+
+        try
+        {
+            if (_desktops.FocusWindow(row.WindowHandle, out var target, out var error))
+                RecordDeparture(target);
+            else
+                _reportError(error ?? "Could not focus that window.");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("unexpected failure focusing a search result", ex);
+            _reportError($"Something went wrong: {ex.Message}");
+        }
+        finally
+        {
+            Close();
+        }
+    }
 
     /// <summary>What Enter/Ctrl+Enter/Alt+Enter does on the desktop list.</summary>
     private enum ConfirmAction

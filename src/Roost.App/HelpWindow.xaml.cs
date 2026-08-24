@@ -89,6 +89,7 @@ public partial class HelpWindow : Window
              "there is nothing to look up while using it.");
 
         Row("type", "Filter desktops. Matches prefix, then substring, then loose letters in order");
+        Row("/", "Find an open window by title across every desktop");
         Row("↑ ↓", "Move the selection. PageUp and PageDown jump further");
         Row("Enter", "Just go to that desktop, moving nothing. A single click does the same");
         Row("Ctrl+Enter", "Move app there and stay");
@@ -100,6 +101,21 @@ public partial class HelpWindow : Window
              "and parks your window there; Alt+Enter creates it, moves your window, and " +
              "follows. With an empty search box the list starts with your most recent " +
              "destinations.");
+
+        Heading("Finding an open window");
+
+        Note("Press / from the empty desktop search. The slash stays visible to mark window " +
+             "mode; type any contiguous part of a title after it. Matches update on every " +
+             "character and Backspace. Matching is case-insensitive, and each result " +
+             "identifies its application and desktop. Backspacing to / shows every window; " +
+             "backspacing once more returns to desktops. Esc also returns to desktops.");
+
+        Row("Enter", "Switch to the selected window's desktop and focus that exact window");
+        Row("Esc", "Return to the desktop list without moving or switching anything");
+
+        Note("This searches top-level windows like the ones Windows exposes to Alt-Tab. " +
+             "For a browser window it can search that window's active tab title, but not " +
+             "inactive tabs hidden inside the browser.");
 
         Heading("Managing desktops");
 

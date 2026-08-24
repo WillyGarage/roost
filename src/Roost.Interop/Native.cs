@@ -19,6 +19,17 @@ public static class Native
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+
+    private const int SW_RESTORE = 9;
+
+    [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
     [DllImport("user32.dll")]
@@ -26,6 +37,13 @@ public static class Native
 
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    /// <summary>Restores a minimized window; a no-op for every other window.</summary>
+    public static void RestoreIfMinimized(IntPtr hWnd)
+    {
+        if (IsIconic(hWnd))
+            ShowWindowAsync(hWnd, SW_RESTORE);
+    }
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetShellWindow();

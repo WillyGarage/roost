@@ -134,6 +134,7 @@ Every key is printed along the bottom of the palette, so nothing has to be looke
 | Key | What it does |
 |---|---|
 | type | Filter desktops. Prefix, then substring, then loose letters in order |
+| `/` | Find an open window by title across every desktop |
 | `↑` `↓` | Move the selection. PageUp/PageDown jump further |
 | `Enter` | Just go to that desktop, moving nothing. A single click does the same |
 | `Ctrl+Enter` | Move app there and stay |
@@ -153,6 +154,20 @@ Alt+Enter creates it, moves your window onto it, and follows — the whole "spli
 project out" flow in one gesture.
 
 An empty search box lists recently used destinations first.
+
+To find a window, open Roost with the usual global hotkey and type `/`. The slash stays in
+the search box to show that window mode is active. Type any contiguous part of a title
+after it; results update on every character and Backspace, with
+case-insensitive literal matches highlighted. Each row also identifies the application and
+desktop. Enter or a single click switches to that desktop and focuses that exact window;
+it never moves the window that was active when Roost opened. Esc returns to the desktop
+list. Backspacing to `/` shows all windows; backspacing once more removes the slash and
+immediately returns to desktop mode.
+
+Window search covers the titled top-level windows Windows exposes in its Alt-Tab-style
+window list, including minimized windows and windows on other virtual desktops. For a web
+browser this means the active tab title in each browser window; inactive tabs are not
+separate Windows windows and require browser-specific integration.
 
 Right-click the tray icon for the hotkey list, the config file, and the log folder.
 
@@ -239,6 +254,5 @@ Working end to end on Windows 11 25H2 (26200.8875), verified by the test scripts
 - in-app help, and a config file that documents itself
 - errors surface as tray balloons and always land in the log
 
-Not yet built: find-a-window-across-all-desktops, mouse-button binding, marking several
-windows to move together, moving every window of one application. See the deferred list in
-docs/NOTES.md.
+Not yet built: mouse-button binding, marking several windows to move together, moving every
+window of one application. See the deferred list in docs/NOTES.md.

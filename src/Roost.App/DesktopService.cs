@@ -188,6 +188,48 @@ public sealed class DesktopService : IDisposable
     }
 
     /// <summary>
+    /// Goes to the desktop containing <paramref name="hWnd"/> and focuses that exact
+    /// window. The desktop is read again at commit time because a search result can move
+    /// while the palette is open.
+    /// </summary>
+    public bool FocusWindow(IntPtr hWnd, out Guid desktopId, out string? error)
+    {
+        desktopId = Guid.Empty;
+        error = null;
+
+        if (!Native.IsWindow(hWnd) || Native.GetWindowTitle(hWnd).Length == 0)
+        {
+            error = "That window closed before it could be opened.";
+            return false;
+        }
+
+        var actual = GetWindowDesktopId(hWnd);
+
+        if (actual is null)
+        {
+            error = "Windows no longer reports which desktop contains that window.";
+            return false;
+        }
+
+        desktopId = actual.Value;
+
+        if (GetCurrentDesktopId() != desktopId && !SwitchTo(desktopId, out error))
+            return false;
+
+        Native.RestoreIfMinimized(hWnd);
+
+        if (!VirtualDesktops.ActivateWindow(hWnd))
+        {
+            error = $"Reached the desktop, but Windows would not focus \"{Truncate(Native.GetWindowTitle(hWnd))}\".";
+            Log.Warn(error);
+            return false;
+        }
+
+        Log.Info($"focused search result \"{Truncate(Native.GetWindowTitle(hWnd))}\" on {desktopId:B}");
+        return true;
+    }
+
+    /// <summary>
     /// The frontmost ordinary window on a given desktop, or zero if it has none.
     /// EnumWindows walks top-level windows in Z-order, front to back, so the first match
     /// is the one the user would consider "on top". <paramref name="exclude"/> skips a

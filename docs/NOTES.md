@@ -303,3 +303,5 @@ Deferred out of v1:
   and helper top-level windows; doing this blind is a footgun. Needs a confirmation
   step listing exactly what will move.
 - Multi-window marking mode.
+- Browser-specific integration for inactive tabs. Window-title search covers top-level
+  Windows windows; inactive browser tabs are not independently enumerable through Win32.

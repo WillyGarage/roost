@@ -126,10 +126,31 @@
                                 <ColumnDefinition Width="42"/>
                             </Grid.ColumnDefinitions>
 
-                            <TextBlock Grid.Column="0"
-                                       Text="{Binding Display}"
-                                       FontSize="14"
-                                       TextTrimming="CharacterEllipsis"/>
+                            <StackPanel Grid.Column="0">
+                                <!-- Ordinary rows use Display directly. Window-search rows
+                                     split the title into three runs so the literal match is
+                                     visible at a glance. -->
+                                <TextBlock x:Name="PlainTitle"
+                                           Text="{Binding Display}"
+                                           FontSize="14"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Display}"/>
+
+                                <TextBlock x:Name="MatchedTitle"
+                                           Visibility="Collapsed"
+                                           FontSize="14"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Display}"><Run Text="{Binding BeforeMatch, Mode=OneWay}"/><Run Text="{Binding Match, Mode=OneWay}"
+                                                FontWeight="SemiBold"
+                                                Foreground="{StaticResource AccentBrush}"/><Run Text="{Binding AfterMatch, Mode=OneWay}"/></TextBlock>
+
+                                <TextBlock x:Name="DetailText"
+                                           Text="{Binding Detail}"
+                                           Margin="0,2,0,0"
+                                           FontSize="11"
+                                           Foreground="{StaticResource DimBrush}"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
 
                             <TextBlock Grid.Column="1"
                                        Text="{Binding Badge}"
@@ -145,7 +166,17 @@
                                        TextAlignment="Right"
                                        VerticalAlignment="Center"
                                        Foreground="{StaticResource DimBrush}"/>
+
                         </Grid>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsWindow}" Value="True">
+                                <Setter TargetName="PlainTitle" Property="Visibility" Value="Collapsed"/>
+                                <Setter TargetName="MatchedTitle" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Detail}" Value="">
+                                <Setter TargetName="DetailText" Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
                     </DataTemplate>
                 </ListBox.ItemTemplate>
             </ListBox>
