@@ -1,12 +1,14 @@
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using Roost.Interop;
 
 // WinForms is enabled in this project for the tray icon, so disambiguate the WPF types
 // whose names it also defines.
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using Brush = System.Windows.Media.Brush;
 
 namespace Roost.App;
 
@@ -52,18 +54,41 @@ public partial class PaletteWindow : Window
         /// <summary>Secondary line used by window results.</summary>
         public string Detail { get; init; } = "";
 
-        /// <summary>Title fragments used to accent the literal window-title match.</summary>
-        public string BeforeMatch { get; init; } = "";
-        public string Match { get; init; } = "";
-        public string AfterMatch { get; init; } = "";
+        private IReadOnlyList<Highlight.Segment>? _titleSegments;
+        private IReadOnlyList<Highlight.Segment>? _detailSegments;
+
+        /// <summary><see cref="Display"/> split around the query matches. Defaults to the
+        /// whole string unmatched, so rows that are not search results need not set it.</summary>
+        public IReadOnlyList<Highlight.Segment> TitleSegments
+        {
+            get => _titleSegments ??= Highlight.Plain(Display);
+            init => _titleSegments = value;
+        }
+
+        /// <summary>The same over <see cref="Detail"/>, for matches on the app name.</summary>
+        public IReadOnlyList<Highlight.Segment> DetailSegments
+        {
+            get => _detailSegments ??= Highlight.Plain(Detail);
+            init => _detailSegments = value;
+        }
 
         public bool IsWindow { get; init; }
 
         /// <summary>Set on window-search rows.</summary>
         public IntPtr WindowHandle { get; init; }
 
-        /// <summary>Status words: current, recent, window is here.</summary>
+        /// <summary>Per-application colour, on the left band and the application name.</summary>
+        public Brush? Accent { get; init; }
+
+        /// <summary>The window's own icon, or null when the app would not give one up.</summary>
+        public ImageSource? Icon { get; init; }
+
+        /// <summary>Desktop rows: status words (current, recent, window is here).
+        /// Window rows: the name of the desktop the window is on.</summary>
         public string Badge { get; init; } = "";
+
+        /// <summary>Draws the badge as a filled pill: this row is on the current desktop.</summary>
+        public bool IsHere { get; init; }
 
         /// <summary>Window count, bare number, right-aligned in its own column.</summary>
         public string Count { get; init; } = "";
@@ -108,6 +133,41 @@ public partial class PaletteWindow : Window
     private Guid? _currentDesktop;
     private Guid? _capturedWindowDesktop;
 
+    /// <summary>Application identity, colour and icon per window, cached for this palette.</summary>
+    private readonly WindowFaces _faces = new();
+
+    private readonly Dictionary<IntPtr, ImageSource?> _previews = [];
+
+    /// <summary>
+    /// Bumped on every selection change. A capture that finishes after the selection has
+    /// moved on carries a stale generation and is dropped, so the preview can never show
+    /// the previous row's window.
+    /// </summary>
+    private int _previewGeneration;
+
+    /// <summary>
+    /// Per-window lookups that are expensive enough to matter in a loop that reruns on every
+    /// keystroke: a COM call for the desktop, a pair of regexes for the title. Cleared with
+    /// the desktop list, which is re-read after anything that moves a window.
+    /// </summary>
+    private readonly Dictionary<IntPtr, Guid?> _windowDesktops = [];
+    private readonly Dictionary<IntPtr, string> _windowTitles = [];
+
+    /// <summary>
+    /// Physical top edge, fixed on first placement and held for the session so the palette
+    /// never moves vertically. Negative until it has been settled.
+    /// </summary>
+    private int _anchorY = -1;
+
+    /// <summary>Width of the banner and the list, chosen from the monitor at open time.</summary>
+    private double _mainWidth = 700;
+
+    /// <summary>
+    /// Width of the preview panel, or zero when the preview is switched off or this monitor
+    /// has no room for one worth looking at.
+    /// </summary>
+    private double _previewWidth;
+
     public PaletteWindow(
         DesktopService desktops,
         Config config,
@@ -125,11 +185,18 @@ public partial class PaletteWindow : Window
         _captured = capturedWindow;
         _reportError = reportError;
 
+        // Decided once, before anything is measured: every panel's width comes from this and
+        // the numbers must not move around underneath a palette that is already on screen.
+        ChooseLayoutForMonitor();
+
         LoadDesktops();
         ShowDesktopStage(preserveQuery: false);
 
         PreviewKeyDown += OnKey;
         PreviewTextInput += OnTextInput;
+
+        SizeChanged += (_, _) => KeepOnScreen();
+
         Deactivated += (_, _) => Cancel();
     }
 
@@ -153,8 +220,13 @@ public partial class PaletteWindow : Window
 
         _currentDesktop = _desktops.GetCurrentDesktopId(_captured);
 
+        // Anything derived from where windows live is stale the moment the list is re-read.
+        _windowDesktops.Clear();
+        _windowTitles.Clear();
+
+        // Just the name, in its own panel. The banner is glanced at, not read.
         CurrentDesktopText.Text = desktops.FirstOrDefault(d => d.Id == _currentDesktop) is { } current
-            ? $"You're on “{current.DisplayName}”."
+            ? current.DisplayName
             : "";
 
         _capturedWindowDesktop = _mode == Mode.MoveWindow && _captured != IntPtr.Zero
@@ -249,10 +321,18 @@ public partial class PaletteWindow : Window
 
         FooterText.Text = string.Join("      ", keys);
 
+        // Ceiling first, then fill: see PrepareHeight. Doing it the other way round shows a
+        // frame of the palette at the wrong height.
+        SetPreviewVisible(false);
+        PrepareHeight();
+
         ApplyFilter(Query.Text);
 
         if (select is not null)
             SelectDesktop(select.Value);
+
+        Reposition();
+        SlideToStageWidth();
 
         Query.Focus();
         Keyboard.Focus(Query);
@@ -262,8 +342,8 @@ public partial class PaletteWindow : Window
     {
         _stage = Stage.Windows;
 
-        HeaderText.Text = "Find an open window by title:";
-        FooterText.Text = "type  filter titles      ↑ ↓  choose      Enter  go to window      " +
+        HeaderText.Text = "Find an open window by title or app:";
+        FooterText.Text = "type  filter by title or app      ↑ ↓  choose      Enter  go to window      " +
                           "Backspace over /  desktops      Esc  desktops";
 
         _suppressFilter = true;
@@ -271,7 +351,12 @@ public partial class PaletteWindow : Window
         Query.CaretIndex = Query.Text.Length;
         _suppressFilter = false;
 
+        SetPreviewVisible(true);
+        PrepareHeight();
+
         ApplyWindowFilter("");
+        Reposition();
+        SlideToStageWidth();
 
         Query.Focus();
         Keyboard.Focus(Query);
@@ -442,6 +527,11 @@ public partial class PaletteWindow : Window
     /// </summary>
     private void ApplyWindowFilter(string query)
     {
+        // Terms are ANDed and each may land on either the title or the application name, so
+        // "obs ammi" and "ammi obs" both find the Obsidian window called Ammi. Order-free
+        // because nobody remembers whether they filtered by app or by title first.
+        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
         var selectedHandle = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
         var desktops = _desktops.List().ToDictionary(d => d.Id);
         var current = _desktops.GetCurrentDesktopId(_captured);
@@ -456,7 +546,11 @@ public partial class PaletteWindow : Window
             if (processId == (uint)Environment.ProcessId)
                 continue;
 
-            var desktopId = _desktops.GetWindowDesktopId(hWnd);
+            // Which desktop a window is on is a COM round trip per window, and this loop runs
+            // on every keystroke. Cached for the life of the list, which is re-read whenever
+            // anything actually moves.
+            if (!_windowDesktops.TryGetValue(hWnd, out var desktopId))
+                _windowDesktops[hWnd] = desktopId = _desktops.GetWindowDesktopId(hWnd);
 
             if (desktopId is null || !desktops.TryGetValue(desktopId.Value, out var desktop))
                 continue;
@@ -466,21 +560,16 @@ public partial class PaletteWindow : Window
             if (desktopId == current && Native.IsCloaked(hWnd) != 0)
                 continue;
 
-            var title = Native.GetWindowTitle(hWnd);
-            var matchAt = query.Length == 0
-                ? 0
-                : title.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            var face = _faces.Of(hWnd);
 
-            if (matchAt < 0)
+            // Searched as displayed. Matching the raw title would highlight text that is
+            // not on screen, and would let a query hit an app-name suffix that has just
+            // been trimmed off every row in the list.
+            if (!_windowTitles.TryGetValue(hWnd, out var title))
+                _windowTitles[hWnd] = title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
+
+            if (!Matches(title, face.AppName, terms, out var titleHits, out var appHits, out var score))
                 continue;
-
-            var score = query.Length == 0
-                ? 0
-                : matchAt == 0
-                    ? 9_000 - title.Length
-                    : 7_000 - matchAt * 10 - title.Length;
-
-            var (before, match, after) = WindowTitleParts(title, query, matchAt);
 
             rows.Add(new Row
             {
@@ -488,17 +577,19 @@ public partial class PaletteWindow : Window
                 WindowHandle = hWnd,
                 DesktopId = desktopId,
                 Display = title,
-                Detail = $"{ApplicationName(hWnd)}  ·  {desktop.Index + 1}. {desktop.DisplayName}",
-                Badge = desktopId == current ? "current" : "",
-                BeforeMatch = before,
-                Match = match,
-                AfterMatch = after,
+                Detail = face.AppName,
+                Accent = face.Accent,
+                Icon = face.Icon,
+                Badge = desktop.DisplayName,
+                IsHere = desktopId == current,
+                TitleSegments = Highlight.Split(title, titleHits),
+                DetailSegments = Highlight.Split(face.AppName, appHits),
                 Index = zOrder++,
                 Score = score
             });
         }
 
-        rows = query.Length == 0
+        rows = terms.Length == 0
             ? rows.OrderBy(r => r.Index).ToList()
             : rows.OrderByDescending(r => r.Score).ThenBy(r => r.Index).ToList();
 
@@ -528,39 +619,270 @@ public partial class PaletteWindow : Window
         Items.ScrollIntoView(rows[Items.SelectedIndex]);
     }
 
-    /// <summary>Keeps the literal match visible even when its title prefix is very long.</summary>
-    private static (string Before, string Match, string After) WindowTitleParts(
-        string title, string query, int matchAt)
+    /// <summary>
+    /// Whether a window satisfies every search term, and how well. A term counts if it
+    /// appears in the title or in the application name, which is what makes "obs ammi"
+    /// work: one term identifies the app, the other the document, in either order.
+    ///
+    /// Title hits score an order of magnitude above app hits. A word in the title is what
+    /// was literally asked for; the app name only narrows a category, so a row that matched
+    /// entirely on it should never outrank one that matched on what it says.
+    /// </summary>
+    private static bool Matches(
+        string title,
+        string appName,
+        string[] terms,
+        out List<(int Start, int End)> titleHits,
+        out List<(int Start, int End)> appHits,
+        out int score)
     {
-        if (query.Length == 0)
-            return (title, "", "");
+        titleHits = [];
+        appHits = [];
+        score = 0;
 
-        var before = title[..matchAt];
+        foreach (var term in terms)
+        {
+            var inTitle = title.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+            var inApp = appName.IndexOf(term, StringComparison.OrdinalIgnoreCase);
 
-        if (before.Length > 48)
-            before = "…" + before[^47..];
+            if (inTitle < 0 && inApp < 0)
+                return false;
 
-        return (before, title.Substring(matchAt, query.Length), title[(matchAt + query.Length)..]);
+            if (inTitle >= 0)
+                Highlight.Occurrences(titleHits, title, term);
+
+            if (inApp >= 0)
+                Highlight.Occurrences(appHits, appName, term);
+
+            score += inTitle switch
+            {
+                0 => 9_000,
+                > 0 => 7_000 - Math.Min(inTitle, 200) * 10,
+                _ => inApp == 0 ? 900 : 700
+            };
+        }
+
+        // Shorter titles win ties, so "co" prefers "Comm" over "Competitor Ads roadmap".
+        score -= title.Length;
+        return true;
     }
 
-    private static string ApplicationName(IntPtr hWnd)
+    // -----------------------------------------------------------------------
+    // preview
+    // -----------------------------------------------------------------------
+
+    /// <summary>Gap between the list and the preview. Matches the preview panel's left margin.</summary>
+    private const double PanelGap = 10;
+
+    /// <summary>Root grid margin on both sides: the room the drop shadows fall into.</summary>
+    private const double ShadowRoom = 28;
+
+    /// <summary>How much of the monitor to leave clear either side of the palette.</summary>
+    private const double ScreenMargin = 48;
+
+    /// <summary>Narrower than this and a preview is too small to tell two windows apart.</summary>
+    private const double MinPreviewWidth = 300;
+
+    /// <summary>
+    /// How far right the content sits when there is no preview showing, so that the list is
+    /// centred on the monitor rather than the whole window. Zero once the preview is out.
+    /// </summary>
+    private double _shiftWhenNarrow;
+
+    /// <summary>
+    /// Sizes the panels to the monitor the palette is about to open on, rather than to one
+    /// fixed set of numbers that happens to suit a wide desktop display. A laptop panel gets
+    /// a narrower list and whatever preview is left over; a monitor with no room for a
+    /// useful preview gets none at all instead of one running off the right-hand edge.
+    ///
+    /// Decided once per palette. The window is then that wide for its whole life, preview
+    /// showing or not: the palette moves by sliding its content inside a window that never
+    /// changes size, which is a transform on the render thread rather than a resize the
+    /// window manager has to agree to and composite on its own schedule.
+    /// </summary>
+    private void ChooseLayoutForMonitor()
     {
-        try
-        {
-            Native.GetWindowThreadProcessId(hWnd, out var processId);
+        var screen = _captured != IntPtr.Zero
+            ? System.Windows.Forms.Screen.FromHandle(_captured)
+            : System.Windows.Forms.Screen.PrimaryScreen;
 
-            if (processId == 0)
-                return "app";
+        var area = screen?.WorkingArea ?? System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
 
-            using var process = Process.GetProcessById((int)processId);
-            return process.ProcessName;
-        }
-        catch
+        // The working area is physical pixels and these are WPF units, so the same laptop
+        // panel at 100% and at 150% gets genuinely different answers, which is the point.
+        var available = area.Width / Native.GetMonitorScale(_captured) - ShadowRoom - ScreenMargin;
+
+        // 700 is as wide as a list of window titles wants to be; past that the eye has to
+        // travel for the desktop badge on the right. Below it, take what the monitor gives.
+        _mainWidth = Math.Max(340, Math.Min(700, available));
+
+        var spare = available - _mainWidth - PanelGap;
+
+        _previewWidth = _config.ShowWindowPreview && spare >= MinPreviewWidth
+            ? Math.Min(900, spare)
+            : 0;
+
+        Banner.Width = _mainWidth;
+        MainPanel.Width = _mainWidth;
+        PreviewPanel.Width = Math.Max(1, _previewWidth);
+
+        // With the preview hidden the content is pushed right by half the space it will take,
+        // which puts the list in the middle of the screen. Sliding that offset to zero is the
+        // whole movement: the list walks left, the preview is uncovered on the right.
+        _shiftWhenNarrow = _previewWidth > 0 ? (PanelGap + _previewWidth) / 2 : 0;
+
+        Width = ShadowRoom + _mainWidth + (_previewWidth > 0 ? PanelGap + _previewWidth : 0);
+        Shift.X = _shiftWhenNarrow;
+    }
+
+    /// <summary>True while the window search wants a preview column on screen.</summary>
+    private bool _previewWanted;
+
+    /// <summary>
+    /// Puts the preview panel in or out of the layout. Only the cheap half of the change:
+    /// it happens before the stage rebuilds so the first selection has somewhere to draw,
+    /// and the movement is left to <see cref="SlideToStageWidth"/>.
+    /// </summary>
+    private void SetPreviewVisible(bool visible)
+    {
+        _previewWanted = visible && _previewWidth > 0;
+
+        // Hidden rather than collapsed, always: the preview column has to keep its place in
+        // the layout or the content would change width and the slide would be a reflow.
+        PreviewPanel.IsHitTestVisible = _previewWanted;
+
+        if (!_previewWanted)
+            PreviewImage.Source = null;
+    }
+
+    /// <summary>
+    /// Walks the content to where the current stage wants it: left, uncovering the preview,
+    /// and back again on the way out.
+    ///
+    /// Called last in a stage change and deliberately not deferred to a later dispatcher
+    /// pass, so the new list and the first frame of the slide are the same frame.
+    ///
+    /// It does have to come after the window enumeration rather than before it. An animation
+    /// started in front of that work spends its whole duration on a blocked UI thread and
+    /// lands as the jump it was meant to replace.
+    /// </summary>
+    private void SlideToStageWidth()
+    {
+        if (_closing)
+            return;
+
+        Fade(PreviewPanel, _previewWanted ? 1 : 0);
+        SlideTo(_previewWanted ? 0 : _shiftWhenNarrow);
+    }
+
+    private static readonly Duration SlideTime = new(TimeSpan.FromMilliseconds(170));
+
+    /// <summary>
+    /// Animates the content's horizontal offset. Short and eased out, so it registers as
+    /// movement without being something to wait for: the palette is a place you pass through.
+    ///
+    /// A render transform, not a resize. The window's own size never changes, so nothing here
+    /// has to wait on the window manager, and the movement cannot land a few frames after the
+    /// list it belongs to.
+    /// </summary>
+    private void SlideTo(double target)
+    {
+        if (!IsVisible)
         {
-            // Process identity is supporting context; a protected or exiting process
-            // should not make its otherwise usable window disappear from search.
-            return "app";
+            Shift.BeginAnimation(TranslateTransform.XProperty, null);
+            Shift.X = target;
+            return;
         }
+
+        if (Math.Abs(Shift.X - target) < 0.5)
+            return;
+
+        var slide = new DoubleAnimation(target, SlideTime)
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+
+            // Stop rather than hold, with the real value assigned on completion: a held
+            // animation keeps ownership of the property and later assignments do nothing.
+            FillBehavior = FillBehavior.Stop
+        };
+
+        slide.Completed += (_, _) =>
+        {
+            Shift.BeginAnimation(TranslateTransform.XProperty, null);
+            Shift.X = target;
+        };
+
+        Shift.BeginAnimation(TranslateTransform.XProperty, slide);
+    }
+
+    private static void Fade(UIElement element, double to, Action? then = null)
+    {
+        var fade = new DoubleAnimation(to, SlideTime) { FillBehavior = FillBehavior.Stop };
+
+        fade.Completed += (_, _) =>
+        {
+            element.BeginAnimation(OpacityProperty, null);
+            element.Opacity = to;
+            then?.Invoke();
+        };
+
+        element.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdatePreview();
+
+    /// <summary>
+    /// Captures the highlighted window off the UI thread, because PrintWindow is a
+    /// synchronous message into another process and an unresponsive app would otherwise
+    /// freeze the palette mid-keystroke. Results are cached, so walking back up the list is
+    /// instant and a window is never captured twice.
+    /// </summary>
+    private void UpdatePreview()
+    {
+        if (_stage != Stage.Windows || PreviewPanel.Visibility != Visibility.Visible)
+            return;
+
+        var generation = ++_previewGeneration;
+        var handle = Items.SelectedItem is Row { IsWindow: true } row ? row.WindowHandle : IntPtr.Zero;
+
+        if (handle == IntPtr.Zero)
+        {
+            ShowPreview(null, generation);
+            return;
+        }
+
+        if (_previews.TryGetValue(handle, out var cached))
+        {
+            ShowPreview(cached, generation);
+            return;
+        }
+
+        var capture = Math.Max(480, (int)(_previewWidth * 1.6));
+
+        // Leave whatever is on screen alone until the new capture lands. Blanking first
+        // makes arrowing down the list flicker through empty boxes.
+        Task.Run(() =>
+        {
+            // Enough pixels to fill the panel at 150% scaling without being upscaled and
+            // blurred, and no more: this is held in memory for every row visited.
+            var image = WindowPreview.Capture(handle, capture);
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                _previews[handle] = image;
+                ShowPreview(image, generation);
+            });
+        });
+    }
+
+    private void ShowPreview(ImageSource? image, int generation)
+    {
+        if (generation != _previewGeneration || _closing)
+            return;
+
+        PreviewImage.Source = image;
+        PreviewImage.Visibility = image is null ? Visibility.Collapsed : Visibility.Visible;
+        PreviewEmpty.Visibility = image is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Strips the leading "12.  " position prefix so filtering matches names only.</summary>
@@ -645,6 +967,17 @@ public partial class PaletteWindow : Window
                 ApplyDeleteTargetFilter(Query.Text);
                 break;
         }
+    }
+
+    /// <summary>
+    /// The window reserves space for the preview column even when nothing is drawn there,
+    /// and a transparent WPF background still swallows clicks. Without this, clicking beside
+    /// the palette would neither dismiss it nor reach the application underneath.
+    /// </summary>
+    private void OnBackgroundClick(object sender, MouseButtonEventArgs e)
+    {
+        if (ReferenceEquals(e.OriginalSource, Root))
+            Cancel();
     }
 
     private void OnItemClick(object sender, MouseButtonEventArgs e)
@@ -1162,10 +1495,17 @@ public partial class PaletteWindow : Window
     // -----------------------------------------------------------------------
 
     /// <summary>
-    /// Lets the list grow to show every desktop, capped only by what the monitor can
-    /// actually display. There is no reason to scroll a list that would fit.
+    /// Caps the list at what the monitor can actually display, so it grows to show every
+    /// desktop when there is room and scrolls when there is not.
+    ///
+    /// Called before the list is filled, never after. The palette is a layered window and
+    /// every intermediate size it is laid out at gets composited, so a pass that measures
+    /// the list uncapped and then trims it is not an implementation detail: it is a frame of
+    /// the palette hanging off the bottom of the screen followed by a frame of it snapping
+    /// back. Fixing the ceiling first means the fill produces one size, which is the one
+    /// that stays.
     /// </summary>
-    private void FitToMonitor()
+    private void PrepareHeight()
     {
         var reference = _captured != IntPtr.Zero
             ? _captured
@@ -1181,17 +1521,73 @@ public partial class PaletteWindow : Window
         // monitor for its scale rather than reading WPF's, which is only correct once the
         // window is actually on that monitor.
         var scale = Native.GetMonitorScale(reference);
-        var budget = area.Height / scale - 40;
 
-        // Whatever the window measures beyond the list is the fixed chrome: header, search
-        // box, footer, margins and the drop shadow's margin. Measuring it beats hardcoding.
-        Items.MaxHeight = double.PositiveInfinity;
+        // Everything the palette is allowed to occupy sits below its top edge, which is
+        // pinned for the session. Budgeting against the whole screen instead would let a
+        // window search grow past the bottom and have to be shoved back up, which is a
+        // vertical hop in the middle of a sideways slide.
+        var top = _anchorY >= 0 ? _anchorY : area.Top;
+        var budget = (area.Bottom - top) / scale - 20;
+
+        // Everything the window measures beyond the list is chrome: banner, header, search
+        // box, footer, margins and the drop shadows' room. Taken as a difference against
+        // whatever the list happens to be right now, which is exact without having to
+        // flatten or expand it, and so costs no resize of its own.
         UpdateLayout();
 
         var chrome = Math.Max(ActualHeight - Items.ActualHeight, 0);
+        var listChrome = Math.Max(MainPanel.ActualHeight - Items.ActualHeight, 0);
 
         Items.MaxHeight = Math.Max(160, budget - chrome);
+
+        // The preview sizes itself to its picture, so a tall portrait window would otherwise
+        // make it the tallest thing on screen. Cap it at the list panel it sits next to,
+        // predicted from the cap just set rather than measured, so this does not cost a pass.
+        PreviewPanel.MaxHeight = Math.Max(120, listChrome + Items.MaxHeight);
+    }
+
+    /// <summary>
+    /// Settles the palette at its final size and puts it back in the middle of the monitor.
+    ///
+    /// Called once, after the list has been filled and with the height ceiling already in
+    /// place, so the single layout pass it forces produces the size the palette keeps. The
+    /// move happens in the same message, which is what stops the new height and the new
+    /// position from landing as two separate twitches.
+    /// </summary>
+    private void Reposition()
+    {
+        if (!IsVisible)
+            return;
+
         UpdateLayout();
+        CentreOn(_captured);
+    }
+
+    /// <summary>
+    /// Nudges the palette up if its bottom edge has gone off the screen, and no further.
+    ///
+    /// Wired to SizeChanged because the list grows and shrinks on every keystroke, and
+    /// re-centring that often would make the whole palette jitter as you type. Only an
+    /// actual overflow is worth moving for, and it costs the footer otherwise: the key list
+    /// lives down there and it is the only documentation of the shortcuts.
+    /// </summary>
+    private void KeepOnScreen()
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+
+        if (handle == IntPtr.Zero || !Native.GetWindowRect(handle, out var rect))
+            return;
+
+        var area = System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
+
+        var y = rect.Bottom > area.Bottom ? area.Bottom - rect.Height : rect.Top;
+        y = Math.Max(y, area.Top);
+
+        if (y == rect.Top)
+            return;
+
+        Native.SetWindowPos(handle, IntPtr.Zero, rect.Left, y, 0, 0,
+            Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
     }
 
     /// <summary>
@@ -1212,16 +1608,30 @@ public partial class PaletteWindow : Window
 
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
 
-        if (handle == IntPtr.Zero || !Native.GetWindowRect(handle, out var rect))
+        if (handle == IntPtr.Zero)
             return;
 
-        var x = area.Left + (area.Width - rect.Width) / 2;
+        // Sized from WPF's own measurement rather than the window rect. SizeToContent applies
+        // a new height to the HWND a dispatcher cycle behind the layout pass, so asking the
+        // window how tall it is right after filling the list answers with the old height, and
+        // the palette spends that cycle at its new height in its old position: exactly the
+        // "grows downward, then hops up" the move is supposed to be free of.
+        var scale = Native.GetMonitorScale(reference);
+        var width = (int)Math.Round(ActualWidth * scale);
+        var height = (int)Math.Round(ActualHeight * scale);
 
-        // Slightly above centre reads better than dead centre, but a tall list should not
-        // be pushed off the bottom of the screen.
-        var y = area.Top + (int)Math.Max((area.Height - rect.Height) * 0.32, 0);
+        var x = area.Left + (area.Width - width) / 2;
 
-        Native.SetWindowPos(handle, IntPtr.Zero, x, y, 0, 0,
+        // Slightly above centre reads better than dead centre. Settled once, on the first
+        // placement, and then held for the rest of the session: every later stage sizes its
+        // list to fit below this line, so the palette grows and shrinks downward from a top
+        // edge that never moves. A top derived from the current height instead would shift
+        // on every stage change, and that shift lands a frame apart from the resize that
+        // caused it, which is what reads as the palette settling before it slides.
+        if (_anchorY < 0)
+            _anchorY = area.Top + (int)Math.Max((area.Height - height) * 0.32, 0);
+
+        Native.SetWindowPos(handle, IntPtr.Zero, x, _anchorY, 0, 0,
             Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
     }
 
@@ -1229,8 +1639,12 @@ public partial class PaletteWindow : Window
     public void ShowPalette()
     {
         Show();
-        FitToMonitor();
-        CentreOn(_captured);
+
+        // The constructor built the list before there was a window to measure against, so
+        // the ceiling has to be applied now, and the list re-laid out under it.
+        PrepareHeight();
+        Reposition();
+
         Activate();
         Query.Focus();
         Keyboard.Focus(Query);

@@ -219,6 +219,69 @@ public static class Native
         return result;
     }
 
+    // ---- icons and pixels --------------------------------------------------
+
+    private const uint WM_GETICON = 0x007F;
+
+    /// <summary>ICON_SMALL, ICON_BIG, ICON_SMALL2. Asked in that quality order.</summary>
+    private static readonly IntPtr[] IconSizes = [1, 2, 0];
+
+    private const int GCLP_HICON = -14;
+    private const int GCLP_HICONSM = -34;
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeoutW(
+        IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeoutMs, out IntPtr result);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetClassLongPtrW(IntPtr hWnd, int index);
+
+    /// <summary>
+    /// The window's own icon, or IntPtr.Zero. The handle belongs to the owning application,
+    /// so it must not be destroyed.
+    ///
+    /// WM_GETICON is a synchronous message to another process, so it goes through
+    /// SendMessageTimeout: a hung app would otherwise block whoever asked for the icon
+    /// until it woke up, which for a palette means a visible freeze.
+    /// </summary>
+    public static IntPtr GetWindowIcon(IntPtr hWnd)
+    {
+        foreach (var size in IconSizes)
+        {
+            if (SendMessageTimeoutW(hWnd, WM_GETICON, size, IntPtr.Zero,
+                    SMTO_ABORTIFHUNG, 120, out var icon) != IntPtr.Zero
+                && icon != IntPtr.Zero)
+                return icon;
+        }
+
+        // Class icons are read straight out of the window class, with no message to the
+        // owning thread, so they still answer when the app is busy.
+        foreach (var index in new[] { GCLP_HICON, GCLP_HICONSM })
+        {
+            var icon = GetClassLongPtrW(hWnd, index);
+            if (icon != IntPtr.Zero)
+                return icon;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
+
+    /// <summary>
+    /// PW_RENDERFULLCONTENT. Without it anything drawing through DirectComposition
+    /// (Chrome, Electron, Terminal, most modern apps) prints as an empty rectangle.
+    /// </summary>
+    private const uint PW_RENDERFULLCONTENT = 0x00000002;
+
+    /// <summary>Renders a window into a device context. False if the app declined to draw.</summary>
+    public static bool RenderWindow(IntPtr hWnd, IntPtr hdc) =>
+        PrintWindow(hWnd, hdc, PW_RENDERFULLCONTENT);
+
     // ---- synthetic keystrokes ---------------------------------------------
     //
     // Used for the operations that have no stable API: creating and closing

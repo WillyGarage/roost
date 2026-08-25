@@ -64,6 +64,12 @@ public sealed class Config
     /// <summary>How many recently used destinations to float to the top of the list.</summary>
     public int RecentDestinationCount { get; set; } = 5;
 
+    /// <summary>
+    /// Show a picture of the highlighted window during a "/" window search. Captured on a
+    /// background thread and cached, so it costs nothing until the search is opened.
+    /// </summary>
+    public bool ShowWindowPreview { get; set; } = true;
+
     /// <summary>Show a tray balloon when an operation fails. Errors always reach the log.</summary>
     public bool ShowErrorNotifications { get; set; } = true;
 
@@ -161,6 +167,16 @@ public sealed class Config
             "the search box is empty. 0 disables the recents section."
         ]),
 
+        ("ShowWindowPreview", "true",
+        [
+            "In the \"/\" window search, show a picture of the highlighted window so",
+            "three identically titled browser windows can be told apart.",
+            "Captured on a background thread and cached, so it never delays typing.",
+            "Some apps decline to be captured and a minimised window has nothing to",
+            "show; those read \"No preview available\".",
+            "false = leave the search as a plain list."
+        ]),
+
         ("ShowErrorNotifications", "true",
         [
             "Show a tray balloon when an operation fails.",
@@ -182,6 +198,7 @@ public sealed class Config
             [nameof(FollowWindowAfterMove)] = FollowWindowAfterMove,
             [nameof(InsertNewDesktopAfterCurrent)] = InsertNewDesktopAfterCurrent,
             [nameof(RecentDestinationCount)] = RecentDestinationCount,
+            [nameof(ShowWindowPreview)] = ShowWindowPreview,
             [nameof(ShowErrorNotifications)] = ShowErrorNotifications
         };
 
