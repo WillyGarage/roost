@@ -73,18 +73,9 @@
     <!-- The margin is the drop shadows' room to fall outside the panels.
          Both columns are Auto and every panel is given an explicit width at runtime, sized
          to whichever monitor the palette is opening on. Nothing in here stretches to the
-         window: the window's own width is animated when the preview appears, and a column
-         that grew with it would stretch the list rather than slide it. -->
+         window: the window is its full width from the moment it opens, and the preview
+         column simply fades in and out of the space reserved for it. -->
     <Grid x:Name="Root" Margin="14" MouseLeftButtonDown="OnBackgroundClick">
-        <!-- The whole palette rides on this. Entering the window search walks it left to
-             uncover the preview; leaving walks it back. Moving the content inside a window
-             that never resizes keeps the movement on the render thread, where it is one
-             smooth glide, instead of a stream of resize requests the window manager
-             composites on its own schedule. -->
-        <Grid.RenderTransform>
-            <TranslateTransform x:Name="Shift"/>
-        </Grid.RenderTransform>
-
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -285,13 +276,14 @@
             </Grid>
         </Border>
 
-        <!-- Window search only. Its width is fixed for the life of the palette and chosen at
-             runtime from the monitor, so the list beside it never reflows as the selection
-             moves. Its HEIGHT follows the picture: a panel stretched to the full height of a
-             long list would put a small preview at the top of an enormous empty box, which
-             reads as a broken margin rather than as a preview. MaxHeight is capped at runtime
-             to the list's height so a tall portrait window cannot outgrow the palette.
-             Starts transparent and fades in as the window widens to meet it. -->
+        <!-- Shown while a window row is highlighted; invisible on desktop rows. Its width is
+             fixed for the life of the palette and chosen at runtime from the monitor, so the
+             list beside it never reflows as the selection moves. Its HEIGHT follows the
+             picture: a panel stretched to the full height of a long list would put a small
+             preview at the top of an enormous empty box, which reads as a broken margin
+             rather than as a preview. MaxHeight is capped at runtime to the list's height so
+             a tall portrait window cannot outgrow the palette. Starts transparent and fades
+             in with the first window selection. -->
         <Border x:Name="PreviewPanel"
                 Grid.Row="1"
                 Grid.Column="1"

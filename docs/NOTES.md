@@ -308,6 +308,34 @@ Related, and cheap to forget: because the window reserves its full width even wh
 preview is hidden, part of it is transparent and would otherwise swallow clicks. A handler
 on the root grid dismisses the palette when a click lands there.
 
+## The desktop list and the window search are one list, 2026-08-24
+
+The `/` prefix is gone. The palette now opens with every desktop (recents first, so the
+bare hotkey-Enter return-to-previous toggle survives) followed by every open window in Z
+order, and a query ranks both kinds together. Search terms may land on a desktop name, a
+window title or an application name, in any order; a term that only matches a window's
+desktop name still counts, scored below title and app hits, so "comm" surfaces the Comm
+desktop and everything on it. Enter on a window row focuses it; Ctrl/Alt+Enter on a window
+row treats it as the desktop it lives on and moves the captured window there.
+
+Two consequences of the merge:
+
+- **The stage slide is gone.** With windows in the list from the first frame, the content
+  no longer walks left to uncover the preview; the window is its full width from open and
+  the preview panel *fades* in when a window row is highlighted and out over desktop rows.
+  Opacity only, never layout, so the list cannot reflow as the selection crosses mixed
+  rows. The "animate transforms, not the window" account above still holds — it is why the
+  fade is the mechanism rather than a resize — but the TranslateTransform itself is gone.
+- **Opening the palette now pays the window enumeration** that `/` used to defer: a few
+  hundred milliseconds on a machine with a lot of windows, on the UI thread, before the
+  first frame. The per-window COM and title-cleaning caches still make repeat keystrokes
+  cheap. Making the enumeration async remains the real fix and remains non-trivial (the
+  virtual-desktop interfaces are apartment-bound).
+
+Rename, reorder and delete must check the row is a desktop row, not just that it carries a
+`DesktopId` — window rows carry the id of the desktop they sit on too, and F2 on a window
+would otherwise rename the desktop underneath it.
+
 ## Testing the palette needs an unelevated instance, 2026-08-24
 
 Synthetic input cannot reach a higher-integrity process (UIPI), and the autostart task runs

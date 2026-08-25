@@ -129,21 +129,20 @@ The desktop you are currently on is named in its own panel above the list, in a 
 to be glanced at rather than read. With two dozen desktops that is the question asked most
 often and it should never need looking for.
 
-The list below shows every desktop, growing to whatever the monitor can display before it
-has to scroll. The number on the right of each row is the window count on that desktop;
-zero marks a candidate for deleting.
+The list below shows every desktop and then every open window, growing to whatever the
+monitor can display before it has to scroll. The number on the right of a desktop row is
+the window count on that desktop; zero marks a candidate for deleting.
 
 Every key is printed along the bottom of the palette, so nothing has to be looked up:
 
 | Key | What it does |
 |---|---|
-| type | Filter desktops. Prefix, then substring, then loose letters in order |
-| `/` | Find an open window by title or app across every desktop |
+| type | Search desktops, window titles and application names all at once |
 | `↑` `↓` | Move the selection. PageUp/PageDown jump further |
-| `Enter` | Just go to that desktop, moving nothing. A single click does the same |
-| `Ctrl+Enter` | Move app there and stay |
-| `Alt+Enter` | Move app there and follow it |
-| `F2` | Rename. The search box becomes the edit field, pre-filled |
+| `Enter` | Desktop row: go there, moving nothing. Window row: go focus that window. A single click does the same |
+| `Ctrl+Enter` | Move app there and stay. A window row stands for the desktop it is on |
+| `Alt+Enter` | Move app there and follow it. Same on a window row |
+| `F2` | Rename the selected desktop. The search box becomes the edit field, pre-filled |
 | `Ctrl+↑` `Ctrl+↓` | Move the desktop one position earlier or later, updating live |
 | `Alt+Delete` | Delete, after asking where its windows should go |
 | `Esc` | Back one step, or cancel from the list and hand focus back |
@@ -157,20 +156,20 @@ switches to it, moving nothing; Ctrl+Enter creates it and parks your window ther
 Alt+Enter creates it, moves your window onto it, and follows — the whole "split this
 project out" flow in one gesture.
 
-An empty search box lists recently used destinations first.
+An empty search box lists recently used destinations first, then every open window.
 
 ### Finding a window
 
-Open Roost with the usual global hotkey and type `/`. The slash stays in the search box to
-show that window mode is active. Enter or a single click switches to that desktop and
-focuses that exact window; it never moves the window that was active when Roost opened.
-Esc returns to the desktop list. Backspacing to `/` shows all windows; backspacing once
-more removes the slash and immediately returns to desktop mode.
+Windows are in the same list as desktops, so there is no mode to enter: open Roost and
+start typing. Enter or a single click on a window row switches to that desktop and focuses
+that exact window; it never moves the window that was active when Roost opened.
 
-Search terms are separated by spaces, and each one can land on either the window title or
-the application name, in any order. So `obs ammi` and `ammi obs` both find the Obsidian
-window called Ammi. Results update on every keystroke and every matched run is emphasised
-in place, in both the title and the application name.
+Search terms are separated by spaces, and each one can land on a desktop name, a window
+title or an application name, in any order. So `obs ammi` and `ammi obs` both find the
+Obsidian window called Ammi, and `comm slack` finds the Slack window sitting on the Comm
+desktop. A term that matches a desktop's name also surfaces every window on that desktop,
+ranked below anything that matched by title. Results update on every keystroke and every
+matched run is emphasised in place, in both the title and the application name.
 
 Each row is the window's title, with the application's own name trimmed off the end: the
 list reads "Quarterly plan" rather than "Quarterly plan - Google Chrome" thirty times over.

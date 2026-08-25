@@ -34,11 +34,8 @@ public partial class PaletteWindow : Window
 
     private enum Stage
     {
-        /// <summary>The desktop list. Everything starts and returns here.</summary>
-        Desktops,
-
-        /// <summary>Live title search over open windows on every desktop.</summary>
-        Windows,
+        /// <summary>The combined desktop-and-window list. Everything starts and returns here.</summary>
+        Main,
 
         /// <summary>Editing one desktop's name in the search box.</summary>
         Rename,
@@ -74,7 +71,7 @@ public partial class PaletteWindow : Window
 
         public bool IsWindow { get; init; }
 
-        /// <summary>Set on window-search rows.</summary>
+        /// <summary>Set on window rows.</summary>
         public IntPtr WindowHandle { get; init; }
 
         /// <summary>Per-application colour, on the left band and the application name.</summary>
@@ -118,7 +115,7 @@ public partial class PaletteWindow : Window
     /// </summary>
     private readonly IntPtr _captured;
 
-    private Stage _stage = Stage.Desktops;
+    private Stage _stage = Stage.Main;
     private bool _closing;
 
     /// <summary>Suppresses filtering while the search box is being used for a rename.</summary>
@@ -190,10 +187,9 @@ public partial class PaletteWindow : Window
         ChooseLayoutForMonitor();
 
         LoadDesktops();
-        ShowDesktopStage(preserveQuery: false);
+        ShowMainStage(preserveQuery: false);
 
         PreviewKeyDown += OnKey;
-        PreviewTextInput += OnTextInput;
 
         SizeChanged += (_, _) => KeepOnScreen();
 
@@ -278,9 +274,9 @@ public partial class PaletteWindow : Window
     // stages
     // -----------------------------------------------------------------------
 
-    private void ShowDesktopStage(bool preserveQuery, Guid? select = null)
+    private void ShowMainStage(bool preserveQuery, Guid? select = null)
     {
-        _stage = Stage.Desktops;
+        _stage = Stage.Main;
 
         Query.Visibility = Visibility.Visible;
 
@@ -297,13 +293,14 @@ public partial class PaletteWindow : Window
         {
             Mode.MoveWindow when title.Length > 0 => $"Go, taking “{Trim(title, 70)}” along if you like:",
             Mode.MoveWindow => "Go, taking the active app along if you like:",
-            _ => "Go to desktop:"
+            _ => "Go to a desktop or window:"
         };
 
         // Every key, spelled out. This is the only place they are documented in the UI, so
         // it has to be complete rather than tidy.
         var keys = new List<string>();
 
+        keys.Add("type  search desktops, windows and apps");
         keys.Add("Enter  go there");
 
         if (_mode == Mode.MoveWindow)
@@ -316,14 +313,12 @@ public partial class PaletteWindow : Window
         keys.Add("Ctrl+↑ Ctrl+↓  reorder");
         keys.Add("Alt+Delete  delete");
         keys.Add("type a new name  create");
-        keys.Add("/  find a window");
         keys.Add("Esc  cancel");
 
         FooterText.Text = string.Join("      ", keys);
 
         // Ceiling first, then fill: see PrepareHeight. Doing it the other way round shows a
         // frame of the palette at the wrong height.
-        SetPreviewVisible(false);
         PrepareHeight();
 
         ApplyFilter(Query.Text);
@@ -332,31 +327,6 @@ public partial class PaletteWindow : Window
             SelectDesktop(select.Value);
 
         Reposition();
-        SlideToStageWidth();
-
-        Query.Focus();
-        Keyboard.Focus(Query);
-    }
-
-    private void ShowWindowStage()
-    {
-        _stage = Stage.Windows;
-
-        HeaderText.Text = "Find an open window by title or app:";
-        FooterText.Text = "type  filter by title or app      ↑ ↓  choose      Enter  go to window      " +
-                          "Backspace over /  desktops      Esc  desktops";
-
-        _suppressFilter = true;
-        Query.Text = "/";
-        Query.CaretIndex = Query.Text.Length;
-        _suppressFilter = false;
-
-        SetPreviewVisible(true);
-        PrepareHeight();
-
-        ApplyWindowFilter("");
-        Reposition();
-        SlideToStageWidth();
 
         Query.Focus();
         Keyboard.Focus(Query);
@@ -470,13 +440,32 @@ public partial class PaletteWindow : Window
     // filtering
     // -----------------------------------------------------------------------
 
+    /// <summary>
+    /// The one list: every desktop and every open window together. An empty query shows
+    /// desktops first (recent destinations on top, so "hotkey, Enter" is still a
+    /// return-to-previous toggle) and then all windows in Z order. A query ranks both kinds
+    /// by score, so typing "comm" surfaces the Comm desktop and everything on it, and
+    /// "chrome plan" finds the Chrome window called Quarterly plan.
+    ///
+    /// Windows are re-enumerated on every edit so closed windows disappear and changing
+    /// page titles are searched as they are now, not as they were when the palette opened.
+    /// Window counts are small enough that this needs no debounce.
+    /// </summary>
     private void ApplyFilter(string query)
     {
         query = query.Trim();
 
+        // Terms are ANDed and each may land on the title, the application name or the
+        // desktop name, so "obs ammi" and "ammi obs" both find the Obsidian window called
+        // Ammi, and "comm slack" finds the Slack window on the Comm desktop. Order-free
+        // because nobody remembers which facet they filtered by first.
+        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        var selectedHandle = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+
         List<Row> rows;
 
-        if (query.Length == 0)
+        if (terms.Length == 0)
         {
             var recency = Recency();
 
@@ -484,6 +473,8 @@ public partial class PaletteWindow : Window
                 .OrderBy(r => recency.TryGetValue(r.DesktopId!.Value, out var rank) ? rank : int.MaxValue)
                 .ThenBy(r => r.Index)
                 .ToList();
+
+            rows.AddRange(WindowRows(terms));
         }
         else
         {
@@ -491,7 +482,7 @@ public partial class PaletteWindow : Window
 
             foreach (var row in _allDesktops)
             {
-                var score = FuzzyScore(NameFromDisplay(row.Display), query);
+                var score = DesktopScore(NameFromDisplay(row.Display), terms);
                 if (score < 0)
                     continue;
 
@@ -499,7 +490,12 @@ public partial class PaletteWindow : Window
                 rows.Add(row);
             }
 
-            rows = rows.OrderByDescending(r => r.Score).ThenBy(r => r.Index).ToList();
+            rows.AddRange(WindowRows(terms));
+
+            // Desktops outrank windows on a tied score: acting on a desktop is the primary
+            // gesture, and a desktop named for a project should beat a window that merely
+            // mentions it.
+            rows = rows.OrderByDescending(r => r.Score).ThenBy(r => r.IsWindow).ThenBy(r => r.Index).ToList();
 
             var exact = _allDesktops.Any(r =>
                 string.Equals(NameFromDisplay(r.Display), query, StringComparison.OrdinalIgnoreCase));
@@ -516,23 +512,43 @@ public partial class PaletteWindow : Window
 
         Items.ItemsSource = rows;
 
-        if (rows.Count > 0)
-            Items.SelectedIndex = 0;
+        if (rows.Count == 0)
+        {
+            Items.SelectedIndex = -1;
+            return;
+        }
+
+        // Typing more letters keeps a chosen window chosen while the ranking shifts around
+        // it; only when it drops out entirely does the selection snap back to the best match.
+        var keep = selectedHandle == IntPtr.Zero
+            ? -1
+            : rows.FindIndex(r => r.WindowHandle == selectedHandle);
+
+        Items.SelectedIndex = keep >= 0 ? keep : 0;
+        Items.ScrollIntoView(rows[Items.SelectedIndex]);
     }
 
-    /// <summary>
-    /// Re-enumerates on every edit so closed windows disappear and changing page titles
-    /// are searched as they are now, not as they were when the palette opened. Window
-    /// counts are small enough that this needs no debounce.
-    /// </summary>
-    private void ApplyWindowFilter(string query)
+    /// <summary>All terms must land somewhere in the desktop's name; the score is the sum,
+    /// so more of the name matched means higher up the combined list.</summary>
+    private static int DesktopScore(string name, string[] terms)
     {
-        // Terms are ANDed and each may land on either the title or the application name, so
-        // "obs ammi" and "ammi obs" both find the Obsidian window called Ammi. Order-free
-        // because nobody remembers whether they filtered by app or by title first.
-        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var total = 0;
 
-        var selectedHandle = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+        foreach (var term in terms)
+        {
+            var score = FuzzyScore(name, term);
+            if (score < 0)
+                return -1;
+
+            total += score;
+        }
+
+        return total;
+    }
+
+    /// <summary>Every open window that satisfies the query, in Z order, unsorted.</summary>
+    private List<Row> WindowRows(string[] terms)
+    {
         var desktops = _desktops.List().ToDictionary(d => d.Id);
         var current = _desktops.GetCurrentDesktopId(_captured);
         var rows = new List<Row>();
@@ -568,7 +584,8 @@ public partial class PaletteWindow : Window
             if (!_windowTitles.TryGetValue(hWnd, out var title))
                 _windowTitles[hWnd] = title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
 
-            if (!Matches(title, face.AppName, terms, out var titleHits, out var appHits, out var score))
+            if (!Matches(title, face.AppName, desktop.DisplayName, terms,
+                    out var titleHits, out var appHits, out var score))
                 continue;
 
             rows.Add(new Row
@@ -589,48 +606,25 @@ public partial class PaletteWindow : Window
             });
         }
 
-        rows = terms.Length == 0
-            ? rows.OrderBy(r => r.Index).ToList()
-            : rows.OrderByDescending(r => r.Score).ThenBy(r => r.Index).ToList();
-
-        if (rows.Count == 0)
-        {
-            Items.ItemsSource = new List<Row>
-            {
-                new()
-                {
-                    Selectable = false,
-                    Display = query.Length == 0
-                        ? "No open windows were found."
-                        : $"No open windows contain “{query}”."
-                }
-            };
-            Items.SelectedIndex = -1;
-            return;
-        }
-
-        Items.ItemsSource = rows;
-
-        var keep = selectedHandle == IntPtr.Zero
-            ? -1
-            : rows.FindIndex(r => r.WindowHandle == selectedHandle);
-
-        Items.SelectedIndex = keep >= 0 ? keep : 0;
-        Items.ScrollIntoView(rows[Items.SelectedIndex]);
+        return rows;
     }
 
     /// <summary>
     /// Whether a window satisfies every search term, and how well. A term counts if it
-    /// appears in the title or in the application name, which is what makes "obs ammi"
-    /// work: one term identifies the app, the other the document, in either order.
+    /// appears in the title, in the application name, or in the name of the desktop the
+    /// window is on, which is what makes "obs ammi" work — one term identifies the app,
+    /// the other the document, in either order — and lets "comm" pull up everything
+    /// sitting on the Comm desktop.
     ///
-    /// Title hits score an order of magnitude above app hits. A word in the title is what
-    /// was literally asked for; the app name only narrows a category, so a row that matched
-    /// entirely on it should never outrank one that matched on what it says.
+    /// Title hits score an order of magnitude above app hits, and desktop-name hits sit
+    /// below both. A word in the title is what was literally asked for; the app or desktop
+    /// name only narrows a category, so a row that matched entirely on those should never
+    /// outrank one that matched on what it says.
     /// </summary>
     private static bool Matches(
         string title,
         string appName,
+        string desktopName,
         string[] terms,
         out List<(int Start, int End)> titleHits,
         out List<(int Start, int End)> appHits,
@@ -644,8 +638,9 @@ public partial class PaletteWindow : Window
         {
             var inTitle = title.IndexOf(term, StringComparison.OrdinalIgnoreCase);
             var inApp = appName.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+            var inDesktop = desktopName.IndexOf(term, StringComparison.OrdinalIgnoreCase);
 
-            if (inTitle < 0 && inApp < 0)
+            if (inTitle < 0 && inApp < 0 && inDesktop < 0)
                 return false;
 
             if (inTitle >= 0)
@@ -658,7 +653,12 @@ public partial class PaletteWindow : Window
             {
                 0 => 9_000,
                 > 0 => 7_000 - Math.Min(inTitle, 200) * 10,
-                _ => inApp == 0 ? 900 : 700
+                _ => inApp switch
+                {
+                    0 => 900,
+                    > 0 => 700,
+                    _ => inDesktop == 0 ? 500 : 400
+                }
             };
         }
 
@@ -684,21 +684,15 @@ public partial class PaletteWindow : Window
     private const double MinPreviewWidth = 300;
 
     /// <summary>
-    /// How far right the content sits when there is no preview showing, so that the list is
-    /// centred on the monitor rather than the whole window. Zero once the preview is out.
-    /// </summary>
-    private double _shiftWhenNarrow;
-
-    /// <summary>
     /// Sizes the panels to the monitor the palette is about to open on, rather than to one
     /// fixed set of numbers that happens to suit a wide desktop display. A laptop panel gets
     /// a narrower list and whatever preview is left over; a monitor with no room for a
     /// useful preview gets none at all instead of one running off the right-hand edge.
     ///
     /// Decided once per palette. The window is then that wide for its whole life, preview
-    /// showing or not: the palette moves by sliding its content inside a window that never
-    /// changes size, which is a transform on the render thread rather than a resize the
-    /// window manager has to agree to and composite on its own schedule.
+    /// showing or not: the preview fades in and out of the space reserved for it, which is
+    /// opacity on the render thread rather than a resize the window manager has to agree to
+    /// and composite on its own schedule.
     /// </summary>
     private void ChooseLayoutForMonitor()
     {
@@ -726,104 +720,24 @@ public partial class PaletteWindow : Window
         MainPanel.Width = _mainWidth;
         PreviewPanel.Width = Math.Max(1, _previewWidth);
 
-        // With the preview hidden the content is pushed right by half the space it will take,
-        // which puts the list in the middle of the screen. Sliding that offset to zero is the
-        // whole movement: the list walks left, the preview is uncovered on the right.
-        _shiftWhenNarrow = _previewWidth > 0 ? (PanelGap + _previewWidth) / 2 : 0;
-
         Width = ShadowRoom + _mainWidth + (_previewWidth > 0 ? PanelGap + _previewWidth : 0);
-        Shift.X = _shiftWhenNarrow;
     }
 
-    /// <summary>True while the window search wants a preview column on screen.</summary>
-    private bool _previewWanted;
+    private static readonly Duration FadeTime = new(TimeSpan.FromMilliseconds(170));
 
-    /// <summary>
-    /// Puts the preview panel in or out of the layout. Only the cheap half of the change:
-    /// it happens before the stage rebuilds so the first selection has somewhere to draw,
-    /// and the movement is left to <see cref="SlideToStageWidth"/>.
-    /// </summary>
-    private void SetPreviewVisible(bool visible)
+    private static void Fade(UIElement element, double to)
     {
-        _previewWanted = visible && _previewWidth > 0;
-
-        // Hidden rather than collapsed, always: the preview column has to keep its place in
-        // the layout or the content would change width and the slide would be a reflow.
-        PreviewPanel.IsHitTestVisible = _previewWanted;
-
-        if (!_previewWanted)
-            PreviewImage.Source = null;
-    }
-
-    /// <summary>
-    /// Walks the content to where the current stage wants it: left, uncovering the preview,
-    /// and back again on the way out.
-    ///
-    /// Called last in a stage change and deliberately not deferred to a later dispatcher
-    /// pass, so the new list and the first frame of the slide are the same frame.
-    ///
-    /// It does have to come after the window enumeration rather than before it. An animation
-    /// started in front of that work spends its whole duration on a blocked UI thread and
-    /// lands as the jump it was meant to replace.
-    /// </summary>
-    private void SlideToStageWidth()
-    {
-        if (_closing)
+        if (Math.Abs(element.Opacity - to) < 0.01)
             return;
 
-        Fade(PreviewPanel, _previewWanted ? 1 : 0);
-        SlideTo(_previewWanted ? 0 : _shiftWhenNarrow);
-    }
-
-    private static readonly Duration SlideTime = new(TimeSpan.FromMilliseconds(170));
-
-    /// <summary>
-    /// Animates the content's horizontal offset. Short and eased out, so it registers as
-    /// movement without being something to wait for: the palette is a place you pass through.
-    ///
-    /// A render transform, not a resize. The window's own size never changes, so nothing here
-    /// has to wait on the window manager, and the movement cannot land a few frames after the
-    /// list it belongs to.
-    /// </summary>
-    private void SlideTo(double target)
-    {
-        if (!IsVisible)
-        {
-            Shift.BeginAnimation(TranslateTransform.XProperty, null);
-            Shift.X = target;
-            return;
-        }
-
-        if (Math.Abs(Shift.X - target) < 0.5)
-            return;
-
-        var slide = new DoubleAnimation(target, SlideTime)
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-
-            // Stop rather than hold, with the real value assigned on completion: a held
-            // animation keeps ownership of the property and later assignments do nothing.
-            FillBehavior = FillBehavior.Stop
-        };
-
-        slide.Completed += (_, _) =>
-        {
-            Shift.BeginAnimation(TranslateTransform.XProperty, null);
-            Shift.X = target;
-        };
-
-        Shift.BeginAnimation(TranslateTransform.XProperty, slide);
-    }
-
-    private static void Fade(UIElement element, double to, Action? then = null)
-    {
-        var fade = new DoubleAnimation(to, SlideTime) { FillBehavior = FillBehavior.Stop };
+        // Stop rather than hold, with the real value assigned on completion: a held
+        // animation keeps ownership of the property and later assignments do nothing.
+        var fade = new DoubleAnimation(to, FadeTime) { FillBehavior = FillBehavior.Stop };
 
         fade.Completed += (_, _) =>
         {
             element.BeginAnimation(OpacityProperty, null);
             element.Opacity = to;
-            then?.Invoke();
         };
 
         element.BeginAnimation(OpacityProperty, fade);
@@ -836,20 +750,26 @@ public partial class PaletteWindow : Window
     /// synchronous message into another process and an unresponsive app would otherwise
     /// freeze the palette mid-keystroke. Results are cached, so walking back up the list is
     /// instant and a window is never captured twice.
+    ///
+    /// The panel itself fades with the selection: visible over a window row, gone over a
+    /// desktop row. Opacity only, never layout — the column keeps its place so the list
+    /// never reflows as the selection walks across mixed rows.
     /// </summary>
     private void UpdatePreview()
     {
-        if (_stage != Stage.Windows || PreviewPanel.Visibility != Visibility.Visible)
-            return;
-
         var generation = ++_previewGeneration;
-        var handle = Items.SelectedItem is Row { IsWindow: true } row ? row.WindowHandle : IntPtr.Zero;
 
-        if (handle == IntPtr.Zero)
-        {
-            ShowPreview(null, generation);
+        var handle = _stage == Stage.Main && Items.SelectedItem is Row { IsWindow: true } row
+            ? row.WindowHandle
+            : IntPtr.Zero;
+
+        var wanted = handle != IntPtr.Zero && _previewWidth > 0;
+
+        PreviewPanel.IsHitTestVisible = wanted;
+        Fade(PreviewPanel, wanted ? 1 : 0);
+
+        if (!wanted)
             return;
-        }
 
         if (_previews.TryGetValue(handle, out var cached))
         {
@@ -936,15 +856,6 @@ public partial class PaletteWindow : Window
     // input
     // -----------------------------------------------------------------------
 
-    private void OnTextInput(object sender, TextCompositionEventArgs e)
-    {
-        if (_stage == Stage.Desktops && Query.Text.Length == 0 && e.Text == "/")
-        {
-            e.Handled = true;
-            ShowWindowStage();
-        }
-    }
-
     private void OnQueryChanged(object sender, TextChangedEventArgs e)
     {
         if (_suppressFilter)
@@ -952,15 +863,8 @@ public partial class PaletteWindow : Window
 
         switch (_stage)
         {
-            case Stage.Desktops:
+            case Stage.Main:
                 ApplyFilter(Query.Text);
-                break;
-
-            case Stage.Windows:
-                if (Query.Text.StartsWith('/'))
-                    ApplyWindowFilter(Query.Text[1..]);
-                else
-                    ShowDesktopStage(preserveQuery: false);
                 break;
 
             case Stage.DeleteChooseTarget:
@@ -994,11 +898,7 @@ public partial class PaletteWindow : Window
         {
             CommitDelete();
         }
-        else if (_stage == Stage.Windows)
-        {
-            OpenSelectedWindow();
-        }
-        else if (_stage == Stage.Desktops)
+        else if (_stage == Stage.Main)
         {
             var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
             var alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
@@ -1024,16 +924,12 @@ public partial class PaletteWindow : Window
 
             switch (_stage)
             {
-                case Stage.Desktops:
+                case Stage.Main:
                     Cancel();
                     break;
 
-                case Stage.Windows:
-                    ShowDesktopStage(preserveQuery: false);
-                    break;
-
                 default:
-                    ShowDesktopStage(preserveQuery: false, select: _subject);
+                    ShowMainStage(preserveQuery: false, select: _subject);
                     break;
             }
 
@@ -1056,16 +952,8 @@ public partial class PaletteWindow : Window
 
         switch (_stage)
         {
-            case Stage.Desktops:
-                OnDesktopKey(e, key, ctrl, alt);
-                break;
-
-            case Stage.Windows:
-                if (key == Key.Enter)
-                {
-                    e.Handled = true;
-                    OpenSelectedWindow();
-                }
+            case Stage.Main:
+                OnMainKey(e, key, ctrl, alt);
                 break;
 
             case Stage.Rename:
@@ -1086,9 +974,12 @@ public partial class PaletteWindow : Window
         }
     }
 
-    private void OnDesktopKey(KeyEventArgs e, Key key, bool ctrl, bool alt)
+    private void OnMainKey(KeyEventArgs e, Key key, bool ctrl, bool alt)
     {
-        var selected = Items.SelectedItem as Row;
+        // Window rows carry the id of the desktop they sit on, so rename, delete and
+        // reorder must check the row's kind and not just the presence of an id: F2 on a
+        // window would otherwise rename the desktop underneath it, which nobody asked for.
+        var desktop = Items.SelectedItem is Row { IsWindow: false } r ? r : null;
 
         switch (key)
         {
@@ -1097,22 +988,22 @@ public partial class PaletteWindow : Window
                 Confirm(alt ? ConfirmAction.MoveAndFollow : ctrl ? ConfirmAction.MoveAndStay : ConfirmAction.Go);
                 break;
 
-            case Key.F2 when selected?.DesktopId is { } toRename:
+            case Key.F2 when desktop?.DesktopId is { } toRename:
                 e.Handled = true;
                 ShowRenameStage(toRename);
                 break;
 
-            case Key.Delete when alt && selected?.DesktopId is { } toDelete:
+            case Key.Delete when alt && desktop?.DesktopId is { } toDelete:
                 e.Handled = true;
                 ShowDeleteStage(toDelete);
                 break;
 
-            case Key.Up when ctrl && selected?.DesktopId is { } up:
+            case Key.Up when ctrl && desktop?.DesktopId is { } up:
                 e.Handled = true;
                 Reorder(up, -1);
                 break;
 
-            case Key.Down when ctrl && selected?.DesktopId is { } down:
+            case Key.Down when ctrl && desktop?.DesktopId is { } down:
                 e.Handled = true;
                 Reorder(down, +1);
                 break;
@@ -1157,7 +1048,7 @@ public partial class PaletteWindow : Window
         if (!Native.IsWindow(row.WindowHandle) || Native.GetWindowTitle(row.WindowHandle).Length == 0)
         {
             _reportError("That window closed while it was selected.");
-            ApplyWindowFilter(Query.Text.StartsWith('/') ? Query.Text[1..] : Query.Text);
+            ApplyFilter(Query.Text);
             return;
         }
 
@@ -1205,6 +1096,15 @@ public partial class PaletteWindow : Window
         if (row.NewName is not null)
         {
             CreateAndUse(row.NewName, action);
+            return;
+        }
+
+        // A window row: Enter goes to it. With a move modifier the row stands in for the
+        // desktop it lives on — Ctrl/Alt+Enter sends the captured window to join it, which
+        // is the same gesture as on a desktop row, just aimed by example.
+        if (row.IsWindow && (action == ConfirmAction.Go || _mode != Mode.MoveWindow || _captured == IntPtr.Zero))
+        {
+            OpenSelectedWindow();
             return;
         }
 
@@ -1405,7 +1305,7 @@ public partial class PaletteWindow : Window
         }
 
         LoadDesktops();
-        ShowDesktopStage(preserveQuery: true, select: desktopId);
+        ShowMainStage(preserveQuery: true, select: desktopId);
     }
 
     private void CommitRename()
@@ -1426,7 +1326,7 @@ public partial class PaletteWindow : Window
 
         LoadDesktops();
         _state.SnapshotNames(_desktops.List());
-        ShowDesktopStage(preserveQuery: false, select: _subject);
+        ShowMainStage(preserveQuery: false, select: _subject);
     }
 
     private void CommitDelete()
@@ -1443,7 +1343,7 @@ public partial class PaletteWindow : Window
         if (!_desktops.DeleteDesktop(deleted, fallback, out var error))
         {
             _reportError(error ?? "Could not delete the desktop.");
-            ShowDesktopStage(preserveQuery: false, select: deleted);
+            ShowMainStage(preserveQuery: false, select: deleted);
             return;
         }
 
@@ -1458,7 +1358,7 @@ public partial class PaletteWindow : Window
         _state.Save();
 
         LoadDesktops();
-        ShowDesktopStage(preserveQuery: false, select: fallback);
+        ShowMainStage(preserveQuery: false, select: fallback);
     }
 
     private void SelectDesktop(Guid id)
@@ -1467,7 +1367,9 @@ public partial class PaletteWindow : Window
             return;
 
         var list = rows.ToList();
-        var at = list.FindIndex(r => r.DesktopId == id);
+
+        // Window rows carry their desktop's id too; this must land on the desktop row itself.
+        var at = list.FindIndex(r => !r.IsWindow && r.DesktopId == id);
 
         if (at < 0)
             return;

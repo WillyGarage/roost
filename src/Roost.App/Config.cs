@@ -65,8 +65,8 @@ public sealed class Config
     public int RecentDestinationCount { get; set; } = 5;
 
     /// <summary>
-    /// Show a picture of the highlighted window during a "/" window search. Captured on a
-    /// background thread and cached, so it costs nothing until the search is opened.
+    /// Show a picture of the highlighted window when a window row is selected. Captured on a
+    /// background thread and cached, so it costs nothing until a window row is visited.
     /// </summary>
     public bool ShowWindowPreview { get; set; } = true;
 
@@ -169,7 +169,7 @@ public sealed class Config
 
         ("ShowWindowPreview", "true",
         [
-            "In the \"/\" window search, show a picture of the highlighted window so",
+            "When a window row is highlighted, show a picture of that window so",
             "three identically titled browser windows can be told apart.",
             "Captured on a background thread and cached, so it never delays typing.",
             "Some apps decline to be captured and a minimised window has nothing to",

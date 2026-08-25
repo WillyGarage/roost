@@ -81,41 +81,36 @@ public partial class HelpWindow : Window
         // ---- palette -------------------------------------------------------
         Heading("Inside the palette");
 
-        Note("One hotkey, everything from there. The list shows every desktop, capped only by " +
-             "what fits on screen, and the number on the right of each row is how many " +
-             "windows are on it. Zero means it is a candidate for deleting.");
+        Note("One hotkey, everything from there. The list shows every desktop and then every " +
+             "open window, capped only by what fits on screen. The number on the right of a " +
+             "desktop row is how many windows are on it; zero means it is a candidate for " +
+             "deleting.");
 
         Note("Every key below is also printed along the bottom of the palette itself, so " +
              "there is nothing to look up while using it.");
 
-        Row("type", "Filter desktops. Matches prefix, then substring, then loose letters in order");
-        Row("/", "Find an open window by title across every desktop");
+        Row("type", "Search everything at once. Terms are separated by spaces and each can land " +
+                    "on a desktop name, a window title, or an application name, in any order — " +
+                    "\"obs ammi\" finds the Obsidian window called Ammi, \"comm slack\" the " +
+                    "Slack window on the Comm desktop");
         Row("↑ ↓", "Move the selection. PageUp and PageDown jump further");
-        Row("Enter", "Just go to that desktop, moving nothing. A single click does the same");
-        Row("Ctrl+Enter", "Move app there and stay");
-        Row("Alt+Enter", "Move app there and follow it");
+        Row("Enter", "Desktop row: go there, moving nothing. Window row: switch to its desktop " +
+                     "and focus that exact window. A single click does the same");
+        Row("Ctrl+Enter", "Move app there and stay. On a window row, \"there\" is that window's desktop");
+        Row("Alt+Enter", "Move app there and follow it. Same on a window row");
         Row("Esc", "Back one step, or cancel from the list and hand focus back");
 
         Note("Type a name that matches no existing desktop and the last row offers to create " +
              "it. Enter creates it and switches to it, moving nothing; Ctrl+Enter creates it " +
              "and parks your window there; Alt+Enter creates it, moves your window, and " +
              "follows. With an empty search box the list starts with your most recent " +
-             "destinations.");
+             "destinations, then every open window.");
 
-        Heading("Finding an open window");
-
-        Note("Press / from the empty desktop search. The slash stays visible to mark window " +
-             "mode; type any contiguous part of a title after it. Matches update on every " +
-             "character and Backspace. Matching is case-insensitive, and each result " +
-             "identifies its application and desktop. Backspacing to / shows every window; " +
-             "backspacing once more returns to desktops. Esc also returns to desktops.");
-
-        Row("Enter", "Switch to the selected window's desktop and focus that exact window");
-        Row("Esc", "Return to the desktop list without moving or switching anything");
-
-        Note("This searches top-level windows like the ones Windows exposes to Alt-Tab. " +
-             "For a browser window it can search that window's active tab title, but not " +
-             "inactive tabs hidden inside the browser.");
+        Note("Window rows search top-level windows like the ones Windows exposes to Alt-Tab, " +
+             "including minimized windows and windows on other desktops. For a browser window " +
+             "that means its active tab title, not the inactive tabs hidden inside the " +
+             "browser. A preview of the highlighted window appears beside the list when the " +
+             "monitor has room for one.");
 
         Heading("Managing desktops");
 
