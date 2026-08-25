@@ -125,16 +125,20 @@ Letter chosen for a **Dvorak** layout: `H` is the right hand's index finger on t
 Virtual-key codes follow the active layout, so this moves to the left hand if the layout
 changes to QWERTY.
 
-The list shows every desktop, growing to whatever the monitor can display before it has to
-scroll. The number on the right of each row is the window count on that desktop; zero marks
-a candidate for deleting.
+The desktop you are currently on is named in its own panel above the list, in a size meant
+to be glanced at rather than read. With two dozen desktops that is the question asked most
+often and it should never need looking for.
+
+The list below shows every desktop, growing to whatever the monitor can display before it
+has to scroll. The number on the right of each row is the window count on that desktop;
+zero marks a candidate for deleting.
 
 Every key is printed along the bottom of the palette, so nothing has to be looked up:
 
 | Key | What it does |
 |---|---|
 | type | Filter desktops. Prefix, then substring, then loose letters in order |
-| `/` | Find an open window by title across every desktop |
+| `/` | Find an open window by title or app across every desktop |
 | `↑` `↓` | Move the selection. PageUp/PageDown jump further |
 | `Enter` | Just go to that desktop, moving nothing. A single click does the same |
 | `Ctrl+Enter` | Move app there and stay |
@@ -155,14 +159,41 @@ project out" flow in one gesture.
 
 An empty search box lists recently used destinations first.
 
-To find a window, open Roost with the usual global hotkey and type `/`. The slash stays in
-the search box to show that window mode is active. Type any contiguous part of a title
-after it; results update on every character and Backspace, with
-case-insensitive literal matches highlighted. Each row also identifies the application and
-desktop. Enter or a single click switches to that desktop and focuses that exact window;
-it never moves the window that was active when Roost opened. Esc returns to the desktop
-list. Backspacing to `/` shows all windows; backspacing once more removes the slash and
-immediately returns to desktop mode.
+### Finding a window
+
+Open Roost with the usual global hotkey and type `/`. The slash stays in the search box to
+show that window mode is active. Enter or a single click switches to that desktop and
+focuses that exact window; it never moves the window that was active when Roost opened.
+Esc returns to the desktop list. Backspacing to `/` shows all windows; backspacing once
+more removes the slash and immediately returns to desktop mode.
+
+Search terms are separated by spaces, and each one can land on either the window title or
+the application name, in any order. So `obs ammi` and `ammi obs` both find the Obsidian
+window called Ammi. Results update on every keystroke and every matched run is emphasised
+in place, in both the title and the application name.
+
+Each row is the window's title, with the application's own name trimmed off the end: the
+list reads "Quarterly plan" rather than "Quarterly plan - Google Chrome" thirty times over.
+That trimming is general rather than a list of known apps. It splits at the last separator,
+strips a version number or parenthetical off what follows, and removes it only if what is
+left really is that window's application, so `- Google Chrome` and `- Obsidian 1.13.7` both
+go without a real part of a title being eaten.
+
+Supporting the title, small and deliberately not competing with it: the application's icon,
+a narrow colour band keyed to the application so a run of windows from one app can be
+scanned down the left edge, and the application's name underneath. Terminal windows get a
+drawn shell icon rather than the host's own, because "Windows Terminal" is the least
+interesting thing about a terminal window. Rows sitting on the desktop you are already on
+get a filled pill instead of plain text for the desktop name, so "is this one here?" is
+answerable without reading anything.
+
+Beside the list is a live picture of the highlighted window, which is the only practical way
+to tell three identically titled browser windows apart. It works for minimized windows and
+for windows parked on other desktops. Some applications decline to render one, in which case
+the panel says so. Its width comes from the monitor: a wide display gets a large preview, a
+laptop panel gets a smaller one, and a display with no room for a useful one does not get a
+preview at all rather than one hanging off the right-hand edge. `ShowWindowPreview` in the
+config turns it off entirely.
 
 Window search covers the titled top-level windows Windows exposes in its Alt-Tab-style
 window list, including minimized windows and windows on other virtual desktops. For a web
@@ -251,6 +282,8 @@ Working end to end on Windows 11 25H2 (26200.8875), verified by the test scripts
 - switch desktops with no move, and have it stick
 - rename, reorder and delete desktops from the palette
 - window counts per desktop
+- find a window by title or application across every desktop, with a live preview of it
+- palette sizes itself to the monitor it opens on and does not resize while it is up
 - in-app help, and a config file that documents itself
 - errors surface as tray balloons and always land in the log
 

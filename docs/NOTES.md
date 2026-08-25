@@ -260,6 +260,67 @@ Matching on `e.Key` means every Alt binding silently never fires. `Alt+Enter` an
 `Alt+Delete` were both dead on arrival because of this, and the failure mode is a key that
 does nothing rather than an error. `PaletteWindow.OnKey` normalises this once, up front.
 
+## The palette is a layered window, and that decides several things, 2026-08-24
+
+`AllowsTransparency="True"` is what gives the palette rounded corners and a drop shadow.
+It also makes it a layered window, and three separate design decisions fall out of that.
+
+**Window previews have to be PrintWindow, not DWM thumbnails.** A DWM thumbnail
+(`DwmRegisterThumbnail`) is the obvious way to show a live picture of another window, and it
+is what Alt-Tab uses. It cannot be composited into a layered window at all. `PrintWindow`
+with `PW_RENDERFULLCONTENT` hands back a bitmap instead, which draws anywhere. It is a
+still rather than a live thumbnail, which for "which of these three Chrome windows is it"
+is no loss.
+
+Two things about `PrintWindow` worth knowing. It is a **synchronous message into the target
+process**, so it must be called off the UI thread: an application that is not pumping
+messages would otherwise freeze the palette mid-keystroke. And an application that declines
+to render usually still returns success and leaves the bitmap untouched, so "did anything
+get drawn" has to be answered by sampling pixels rather than by the return value.
+
+Cross-desktop (cloaked) windows **do** capture successfully, which was the risk expected to
+fail. Minimized ones do not, and are rejected up front via `IsIconic`.
+
+**Every intermediate layout gets composited.** With `SizeToContent="Height"`, WPF applies
+each new height to the HWND during the layout pass, and the window manager presents it on
+its own schedule. So a measurement pass is not an implementation detail: it is a frame on
+screen. The original code measured the list unbounded to work out the fixed chrome, then
+capped it, which on a hundred-window search put a frame of the palette hanging off the
+bottom of the monitor followed by a frame of it snapping back. The ceiling is now computed
+and applied *before* the list is filled, so the fill produces one size and it is the one
+that stays. As a bonus it is faster: an unbounded measure realises every virtualised row.
+
+**Animate transforms, not the window.** Animating `Window.Width`/`Height` looks correct in
+code and is visibly wrong: the resize and the reposition that belongs with it land in
+different frames, because WPF hands each size to the window manager separately from
+whatever `SetWindowPos` call the code makes. Two attempts at this were reverted. What works
+is a window whose size never changes, with a `TranslateTransform` on the content animated
+instead. That stays on the render thread and cannot desynchronise. Hence: the palette is its
+full width from the moment it opens, and entering the window search walks the content left
+rather than growing the window right.
+
+**And pin the top edge.** Deriving the top from the current height means it moves on every
+stage change, a frame or two after the resize that caused it. `_anchorY` is settled on first
+placement and held for the session; each stage sizes its list to fit below that line. The
+palette grows and shrinks downward from an edge that never moves.
+
+Related, and cheap to forget: because the window reserves its full width even when the
+preview is hidden, part of it is transparent and would otherwise swallow clicks. A handler
+on the root grid dismisses the palette when a click lands there.
+
+## Testing the palette needs an unelevated instance, 2026-08-24
+
+Synthetic input cannot reach a higher-integrity process (UIPI), and the autostart task runs
+at highest privileges. So any script that drives the palette with `keybd_event` or `SendKeys`
+silently does nothing against the installed instance. Stop the task, launch `dist\Roost.exe`
+directly, test, then re-run `scripts\publish.ps1` to put the elevated one back.
+
+Two more traps in that harness. `SendInput` with `KEYEVENTF_UNICODE` does **not** produce a
+WPF `TextInput` event for `/`, because a bare `WM_CHAR` without a real key-down does not
+reach the input stack the way WPF reads it; `SendKeys.SendWait('/')` does. And any script
+calling `GetWindowRect` must `SetProcessDPIAware()` first, or the rectangle it gets back is
+virtualised and every screenshot is cropped wrong.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated
@@ -285,6 +346,16 @@ does nothing rather than an error. `PaletteWindow.OnKey` normalises this once, u
   occasionally drop names. Keep a GUID → name JSON sidecar so names can be restored.
 - Capture the foreground HWND **before** showing the palette. The palette must take
   focus in order to receive typing.
+- **Entering the window search costs a few hundred milliseconds** on a machine with a lot
+  of windows, because the enumeration is synchronous on the UI thread. The two expensive
+  per-window lookups (the COM call for a window's desktop, and the title-cleaning regexes)
+  are cached for the life of the list, which takes most of it off repeat keystrokes, but the
+  first pass still pays. Making the enumeration async is the real fix and is not trivial:
+  the virtual-desktop interfaces are apartment-bound.
+- **WinForms is enabled in Roost.App** for the tray icon, which puts `System.Drawing` in
+  scope everywhere and makes `Brush`, `Color`, `Pen`, `FontFamily`, `Point`, `FlowDirection`
+  and `PixelFormat` ambiguous. Every file that touches both worlds carries alias `using`
+  directives at the top. Adding a new UI file without them fails to compile on CS0104.
 
 ## Scope decisions
 
