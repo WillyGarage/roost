@@ -119,12 +119,20 @@ public partial class HelpWindow : Window
 
         Row("F2", "Rename. The search box becomes the edit field, pre-filled");
         Row("Ctrl+↑  Ctrl+↓", "Move the desktop one position earlier or later, updating live");
-        Row("Alt+Delete", "Delete. Asks where its windows should go first");
+        Row("Delete", "Delete. Asks where its windows should go first");
 
         Note("Deleting never closes windows. It asks which desktop they should move to, " +
              "defaulting to the first one, and that list is filterable like any other. " +
              "Empty desktops still ask, since Windows needs somewhere to send anything that " +
-             "appears in the meantime.");
+             "appears in the meantime. Because that question is itself the confirmation, " +
+             "there is no second one.");
+
+        Note("Delete on a WINDOW row closes that window instead, and this one does ask, " +
+             "since nothing is being moved anywhere. It closes the window the same way its " +
+             "own close button would, so anything unsaved prompts you as usual. If you have " +
+             "typed a search and moved the caret back into it, Delete edits the search box " +
+             "as you would expect; it acts on the row whenever there is nothing to its right " +
+             "to delete.");
 
         // ---- config --------------------------------------------------------
         Heading("Config reference");

@@ -144,12 +144,23 @@ Every key is printed along the bottom of the palette, so nothing has to be looke
 | `Alt+Enter` | Move app there and follow it. Same on a window row |
 | `F2` | Rename the selected desktop. The search box becomes the edit field, pre-filled |
 | `Ctrl+↑` `Ctrl+↓` | Move the desktop one position earlier or later, updating live |
-| `Alt+Delete` | Delete, after asking where its windows should go |
+| `Delete` | Desktop row: delete it, after asking where its windows should go. Window row: close that window, after confirming |
 | `Esc` | Back one step, or cancel from the list and hand focus back |
 
-Deleting never closes windows. It asks which desktop they should move to, defaulting to the
-first one, and that list filters like any other. The palette stays open after a rename,
-reorder or delete so several can be done in one visit.
+Deleting a desktop never closes windows. It asks which desktop they should move to,
+defaulting to the first one, and that list filters like any other. That question is the
+confirmation, so there is no second one.
+
+Closing a window does ask, because nothing is being moved anywhere. It closes the window the
+way its own close button would, so an unsaved document still prompts you. The row disappears
+the moment you confirm even though the application may take its time.
+
+`Delete` is also the search box's forward-delete key. It acts on the highlighted row whenever
+the box has nothing selected and nothing to the right of the caret — which is where the caret
+sits after you type a filter — and edits the text otherwise.
+
+The palette stays open after a rename, reorder, delete or close so several can be done in one
+visit.
 
 Typing a name that matches no existing desktop offers to create it. Enter creates it and
 switches to it, moving nothing; Ctrl+Enter creates it and parks your window there;

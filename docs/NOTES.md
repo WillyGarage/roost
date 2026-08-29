@@ -428,6 +428,40 @@ only after `Reposition`'s `UpdateLayout`, and positions in physical pixels itsel
 area with a screenshot; `scripts\probe-palette-rect.ps1` is the passive version that watches
 without touching input, for when the machine is in use.
 
+## Delete is a bare key, which means sharing it with the search box, 2026-08-29
+
+`Alt+Delete` became `Delete`, and `Delete` on a window row closes that window. The palette
+has no modal state — the search box always has focus — so a bare `Delete` collides with
+forward-delete in the text box.
+
+Resolved by `QueryTakesDelete`: the box keeps the key only when it has a selection or text to
+the right of the caret, which is exactly when forward-delete would have done something there.
+After typing a filter the caret sits at the end, so `Delete` does what the footer says. Move
+the caret back into the text and it edits, as anyone would expect. No modifier, no mode, and
+no case where a keystroke is silently swallowed.
+
+Closing a window asks; deleting a desktop does not. That looks inconsistent and is not: the
+desktop-delete stage is already a question (where should the windows go), and nothing is
+destroyed either way. Closing a window is the only irreversible thing the palette can do.
+
+`WM_CLOSE` is posted, not sent, so the application decides — an unsaved document still gets
+its own prompt, and a hung window cannot block the palette. That means the window is still
+alive when the list next rebuilds, which made a confirmed close look like it had done
+nothing. `_closedWindows` hides it from that moment on, and from the per-desktop counts.
+
+## Any path to closing must set the closing flag, 2026-08-29
+
+`Cancel` guards on `_closing` so the `Deactivated` handler cannot re-enter it, but only paths
+inside `PaletteWindow` were setting the flag. Pressing the hotkey a second time closes the
+palette from `App.OpenPalette` instead; that `Close()` raises `Deactivated` part way through,
+`Cancel` saw the flag still false and called `Close()` again on a window already closing,
+which throws `InvalidOperationException`. The user got "Something went wrong" from the tray
+for pressing the hotkey twice.
+
+Now `OnClosing` sets the flag, so every route is covered. Worth remembering generally: on
+this window, state that guards re-entry belongs in the WPF lifecycle override, not in the
+method that happens to start the close.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated
