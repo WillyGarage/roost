@@ -20,6 +20,12 @@
         <SolidColorBrush x:Key="TextBrush"      Color="#FFE9E9EA"/>
         <SolidColorBrush x:Key="DimBrush"       Color="#FF95979C"/>
         <SolidColorBrush x:Key="AccentBrush"    Color="#FF4C8DD9"/>
+
+        <!-- The banner runs brighter than the accent used everywhere else on purpose. It
+             answers the question asked most often ("which desktop am I on") and it is read
+             from across the room at a glance, not studied. #4C8DD9 sits at about 4.6:1
+             against the panel; this is roughly 9:1. -->
+        <SolidColorBrush x:Key="BannerBrush"    Color="#FF9CC8FF"/>
         <SolidColorBrush x:Key="SelectionBrush" Color="#FF2C4F79"/>
 
         <!-- Each part of the palette is its own panel with its own shadow: where you are,
@@ -92,13 +98,13 @@
                 Grid.Row="0"
                 Grid.Column="0"
                 Margin="0,0,0,10"
-                Padding="18,11"
+                Padding="20,13"
                 Style="{StaticResource BoxStyle}">
             <TextBlock x:Name="CurrentDesktopText"
-                       FontSize="23"
-                       FontWeight="SemiBold"
+                       FontSize="34"
+                       FontWeight="Bold"
                        HorizontalAlignment="Center"
-                       Foreground="{StaticResource AccentBrush}"
+                       Foreground="{StaticResource BannerBrush}"
                        TextTrimming="CharacterEllipsis"/>
         </Border>
 
