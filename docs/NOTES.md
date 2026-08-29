@@ -393,6 +393,41 @@ And the same list doubles as "where I have sent windows", so a move-and-stay put
 you never visited on the top row. `AppState.PreviousDesktop` is now tracked separately and
 always sorts first; `RecentDestinations` keeps its original job.
 
+## Never measure chrome by subtracting from a SizeToContent window, 2026-08-29
+
+The palette hung 98 px off the bottom of a 4K panel at 150%, with the window already shoved
+flush against the top edge by `KeepOnScreen`. Not mispositioned — too tall by exactly its own
+chrome.
+
+`PrepareHeight` sized the list as `budget - chrome`, where `chrome` was
+`ActualHeight - Items.ActualHeight`. On a window with `SizeToContent="Height"` the window's
+own `ActualHeight` trails its content by a dispatcher cycle, which `CentreOn` already
+documents for a different reason. `UpdateLayout()` does not close that gap: it settles the
+element tree, not the HWND. So right after `Show()` the subtraction ran against a height from
+before the list was filled, clamped to zero at `Math.Max(…, 0)`, and the list was handed the
+whole screen as its ceiling. Finished window = budget + chrome, every time.
+
+Measured on the real machine, big screen, work area 2088 px at 150%:
+
+| | budget | chrome | list ceiling | window |
+|---|---|---|---|---|
+| constructor pass (no window yet) | 1372 | 38 | 1334 | — |
+| old, after `Show()` | 1372 | 144 | 1228 | 1457 → **2186 px, 98 off** |
+| new, after `Show()` | 1372 | 229 | 1143 | 1372 → 2058 px, 21 px clear |
+
+The fix adds the chrome up from the elements instead: root margin, banner plus its bottom
+margin, and `MainPanel.ActualHeight - Items.ActualHeight` for the panel's own trim. Those all
+come from `UpdateLayout`, which is synchronous and has settled. Real chrome is 229 units, so
+the old path was under-measuring by 85 — about three rows, and one screen edge.
+
+The general rule: on this window, anything that needs to know how tall the palette is must
+ask the element tree, never the `Window`. `CentreOn` already does (it reads `ActualHeight`
+only after `Reposition`'s `UpdateLayout`, and positions in physical pixels itself).
+
+`scripts\check-palette-fit.ps1` opens the palette once and reports the fit against the work
+area with a screenshot; `scripts\probe-palette-rect.ps1` is the passive version that watches
+without touching input, for when the machine is in use.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated

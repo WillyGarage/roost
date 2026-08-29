@@ -1462,16 +1462,36 @@ public partial class PaletteWindow : Window
         var top = _anchorY >= 0 ? _anchorY : area.Top;
         var budget = (area.Bottom - top) / scale - 20;
 
-        // Everything the window measures beyond the list is chrome: banner, header, search
-        // box, footer, margins and the drop shadows' room. Taken as a difference against
-        // whatever the list happens to be right now, which is exact without having to
-        // flatten or expand it, and so costs no resize of its own.
+        // Everything the window occupies beyond the list is chrome: banner, header, search
+        // box, footer, panel padding and the drop shadows' room.
+        //
+        // Added up from the elements rather than taken as (window height - list height),
+        // which is what this used to do and is wrong on a window with SizeToContent. The
+        // window's own ActualHeight trails its content by a dispatcher cycle, so right after
+        // Show() it reports a height from before the list was filled. Subtracting a tall
+        // list from a short window clamps at zero, the list is then handed the entire screen
+        // as its ceiling, and the finished palette stands exactly one chrome taller than the
+        // monitor. On a 4K panel at 150% that was 98px hanging off the bottom with the
+        // window already shoved flush against the top edge.
+        //
+        // Every term below comes from UpdateLayout, which is synchronous and has settled.
+        // Root is a two-row grid: the banner, then the list panel beside the preview.
         UpdateLayout();
 
-        var chrome = Math.Max(ActualHeight - Items.ActualHeight, 0);
         var listChrome = Math.Max(MainPanel.ActualHeight - Items.ActualHeight, 0);
 
+        var chrome = Root.Margin.Top + Root.Margin.Bottom
+                     + Banner.ActualHeight + Banner.Margin.Bottom
+                     + listChrome;
+
         Items.MaxHeight = Math.Max(160, budget - chrome);
+
+        // Only the pass that runs against a window on screen is worth recording. The one in
+        // the constructor measures a window that does not exist yet and reports zeroes.
+        if (IsVisible)
+            Log.Info($"palette height: budget {budget:F0}, chrome {chrome:F0} " +
+                     $"(banner {Banner.ActualHeight:F0}, panel {listChrome:F0}), " +
+                     $"list ceiling {Items.MaxHeight:F0}, scale {scale:F2}");
 
         // The preview sizes itself to its picture, so a tall portrait window would otherwise
         // make it the tallest thing on screen. Cap it at the list panel it sits next to,
