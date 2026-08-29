@@ -127,12 +127,10 @@ public partial class HelpWindow : Window
              "appears in the meantime. Because that question is itself the confirmation, " +
              "there is no second one.");
 
-        Note("Delete on a WINDOW row closes that window instead, and this one does ask, " +
-             "since nothing is being moved anywhere. It closes the window the same way its " +
-             "own close button would, so anything unsaved prompts you as usual. If you have " +
-             "typed a search and moved the caret back into it, Delete edits the search box " +
-             "as you would expect; it acts on the row whenever there is nothing to its right " +
-             "to delete.");
+        Note("Delete is also the search box's forward-delete key. It acts on the highlighted " +
+             "desktop whenever the box has nothing selected and nothing to the right of the " +
+             "caret, which is where the caret sits once you have typed a filter, and edits " +
+             "the text otherwise.");
 
         // ---- config --------------------------------------------------------
         Heading("Config reference");

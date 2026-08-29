@@ -48,25 +48,6 @@ public static class Native
     [DllImport("user32.dll")]
     public static extern IntPtr GetShellWindow();
 
-    private const uint WM_CLOSE = 0x0010;
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    /// <summary>
-    /// Asks a window to close, exactly as its own close button does.
-    ///
-    /// Posted rather than sent, and WM_CLOSE rather than anything blunter: the application
-    /// decides what happens next, so an unsaved document still gets its "save changes?"
-    /// prompt and a refusal is the app's right. Posting means a hung window cannot block
-    /// the palette while it thinks about it.
-    ///
-    /// True only means the message was queued. Whether the window actually goes away is up
-    /// to the application, and may take a while or never happen.
-    /// </summary>
-    public static bool CloseWindow(IntPtr hWnd) =>
-        PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
-
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
     {

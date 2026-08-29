@@ -430,9 +430,8 @@ without touching input, for when the machine is in use.
 
 ## Delete is a bare key, which means sharing it with the search box, 2026-08-29
 
-`Alt+Delete` became `Delete`, and `Delete` on a window row closes that window. The palette
-has no modal state — the search box always has focus — so a bare `Delete` collides with
-forward-delete in the text box.
+`Alt+Delete` became `Delete`. The palette has no modal state — the search box always has
+focus — so a bare `Delete` collides with forward-delete in the text box.
 
 Resolved by `QueryTakesDelete`: the box keeps the key only when it has a selection or text to
 the right of the caret, which is exactly when forward-delete would have done something there.
@@ -440,14 +439,29 @@ After typing a filter the caret sits at the end, so `Delete` does what the foote
 the caret back into the text and it edits, as anyone would expect. No modifier, no mode, and
 no case where a keystroke is silently swallowed.
 
-Closing a window asks; deleting a desktop does not. That looks inconsistent and is not: the
-desktop-delete stage is already a question (where should the windows go), and nothing is
-destroyed either way. Closing a window is the only irreversible thing the palette can do.
+## Closing windows: built, then pulled out, 2026-08-29
 
-`WM_CLOSE` is posted, not sent, so the application decides — an unsaved document still gets
-its own prompt, and a hung window cannot block the palette. That means the window is still
-alive when the list next rebuilds, which made a confirmed close look like it had done
-nothing. `_closedWindows` hides it from that moment on, and from the per-desktop counts.
+`Delete` on a window row briefly closed that window, with a confirmation stage, a
+`_closedWindows` set to hide it from the list before `WM_CLOSE` had actually taken effect,
+and `Native.CloseWindow`. Removed the same day. Recorded here because the reasoning matters
+more than the code, and because it will come up again.
+
+Two things killed it. The small one: after a close the palette came back with the search text
+still in the box, and since the window row was now hidden the only remaining row was
+**Create desktop "blah"** — one reflexive Enter from a junk desktop. The header also still
+offered to move the window that had just been closed, because it was the captured one.
+
+The larger one: every other thing Roost does is something Windows does badly or not at all.
+Closing a window is not — Task View has an X on hover, Alt-Tab closes with Delete, and the
+window has its own button. It was the only irreversible action in a tool that is otherwise
+navigation, and it needed a confirmation stage, a hidden-row mechanism and a key-collision
+rule to pay for a capability that already existed three times over.
+
+If it comes back, the shape to try is different: an option at the desktop-delete stage to
+**close** a desktop's windows rather than relocate them. Deleting a finished project's
+desktop currently dumps its windows onto another one, which is rarely what anyone wants, and
+that version is genuinely something Windows cannot do. It also arrives with a confirmation
+already built, because that stage is a question either way.
 
 ## Any path to closing must set the closing flag, 2026-08-29
 

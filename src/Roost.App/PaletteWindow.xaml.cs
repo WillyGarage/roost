@@ -41,10 +41,7 @@ public partial class PaletteWindow : Window
         Rename,
 
         /// <summary>Choosing where a doomed desktop's windows should go.</summary>
-        DeleteChooseTarget,
-
-        /// <summary>Confirming that a window really should be closed.</summary>
-        CloseWindowConfirm
+        DeleteChooseTarget
     }
 
     private sealed class Row
@@ -126,20 +123,6 @@ public partial class PaletteWindow : Window
 
     /// <summary>The desktop being renamed or deleted.</summary>
     private Guid _subject;
-
-    /// <summary>The window waiting on a close confirmation.</summary>
-    private IntPtr _subjectWindow;
-
-    /// <summary>
-    /// Windows we have asked to close, hidden from the list from that moment on.
-    ///
-    /// WM_CLOSE is posted, so the window is still very much alive when the list next
-    /// rebuilds — leaving the row there makes a confirmed close look like it did nothing.
-    /// An application that refuses (an unsaved document, say) keeps its window and simply
-    /// does not show it here again until the palette is reopened, which is the right way
-    /// round: the user asked for it to go.
-    /// </summary>
-    private readonly HashSet<IntPtr> _closedWindows = [];
 
     private List<Row> _allDesktops = [];
     private Dictionary<Guid, List<IntPtr>> _windowsByDesktop = [];
@@ -229,12 +212,6 @@ public partial class PaletteWindow : Window
         // Grouped once, so the counts on each row and the list of windows a delete would
         // relocate are guaranteed to agree with each other.
         _windowsByDesktop = _desktops.GroupWindowsByDesktop();
-
-        // Dropped here rather than only in WindowRows so the per-desktop counts agree with
-        // the rows: a window we have just closed should stop being counted immediately.
-        foreach (var list in _windowsByDesktop.Values)
-            list.RemoveAll(_closedWindows.Contains);
-
         _windowCounts = _windowsByDesktop.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
 
         _currentDesktop = _desktops.GetCurrentDesktopId(_captured);
@@ -362,7 +339,7 @@ public partial class PaletteWindow : Window
 
         keys.Add("F2  rename");
         keys.Add("Ctrl+↑ Ctrl+↓  reorder");
-        keys.Add("Delete  delete desktop / close window");
+        keys.Add("Delete  delete");
         keys.Add("type a new name  create");
         keys.Add("Esc  cancel");
 
@@ -454,46 +431,6 @@ public partial class PaletteWindow : Window
 
         Query.Focus();
         Keyboard.Focus(Query);
-    }
-
-    /// <summary>
-    /// Closing a window is the one irreversible thing the palette can do, so it asks first.
-    /// Deleting a desktop does not, because that stage is already a question — it makes you
-    /// say where the windows should go, and nothing is lost either way.
-    /// </summary>
-    private void ShowCloseWindowStage(Row row)
-    {
-        _stage = Stage.CloseWindowConfirm;
-        _subjectWindow = row.WindowHandle;
-
-        HeaderText.Text = $"Close  “{Trim(row.Display, 70)}”?";
-        FooterText.Text = "Enter  close it      Esc  keep it";
-
-        // The search box would filter a list that is no longer a list of choices, and a
-        // stray keystroke here should not be able to change what is about to be closed.
-        Query.Visibility = Visibility.Collapsed;
-
-        var where = row.Badge.Length > 0 ? $" on {row.Badge}" : "";
-
-        Items.ItemsSource = new List<Row>
-        {
-            new()
-            {
-                Selectable = false,
-                Icon = row.Icon,
-
-                // Accent deliberately left unset: the detail line inherits it when present,
-                // and a sentence of explanation in an application's brand colour reads as
-                // something clickable. The icon carries the identity here.
-                Display = row.Detail.Length > 0 ? $"{row.Detail}{where}" : $"This window{where}",
-                Detail = "The application decides what happens next, so anything unsaved " +
-                         "will prompt you the way it normally does."
-            }
-        };
-
-        // Focus has to leave the search box with it hidden, or Enter goes nowhere.
-        Items.Focus();
-        Keyboard.Focus(Items);
     }
 
     private void ApplyDeleteTargetFilter(string query)
@@ -651,9 +588,6 @@ public partial class PaletteWindow : Window
 
             // The palette and Help window are navigation surfaces, not destinations.
             if (processId == (uint)Environment.ProcessId)
-                continue;
-
-            if (_closedWindows.Contains(hWnd))
                 continue;
 
             // Which desktop a window is on is a COM round trip per window, and this loop runs
@@ -1022,15 +956,6 @@ public partial class PaletteWindow : Window
                     Cancel();
                     break;
 
-                case Stage.CloseWindowConfirm:
-                    // Backing out of a confirmation should leave the list exactly as it was,
-                    // query and highlight included, or changing your mind costs you the
-                    // search you typed to find the window in the first place.
-                    var keep = _subjectWindow;
-                    ShowMainStage(preserveQuery: true);
-                    SelectWindow(keep);
-                    break;
-
                 default:
                     ShowMainStage(preserveQuery: false, select: _subject);
                     break;
@@ -1074,14 +999,6 @@ public partial class PaletteWindow : Window
                     CommitDelete();
                 }
                 break;
-
-            case Stage.CloseWindowConfirm:
-                if (key == Key.Enter)
-                {
-                    e.Handled = true;
-                    CommitCloseWindow();
-                }
-                break;
         }
     }
 
@@ -1104,19 +1021,11 @@ public partial class PaletteWindow : Window
                 ShowRenameStage(toRename);
                 break;
 
-            // Delete acts on the highlighted row: a desktop goes to the where-do-the-windows-
-            // go stage, a window goes to a confirmation.
-            //
             // Bare Delete, not Alt+Delete, which means it collides with forward-delete in
             // the search box. QueryTakesDelete settles that: the box wins only when there is
             // actually something to its right to delete, which is the one case where the
             // keystroke would have done anything there. Type a filter and the caret sits at
             // the end, so Delete does what the footer says.
-            case Key.Delete when !QueryTakesDelete() && Items.SelectedItem is Row { IsWindow: true } window:
-                e.Handled = true;
-                ShowCloseWindowStage(window);
-                break;
-
             case Key.Delete when !QueryTakesDelete() && desktop?.DesktopId is { } toDelete:
                 e.Handled = true;
                 ShowDeleteStage(toDelete);
@@ -1495,51 +1404,6 @@ public partial class PaletteWindow : Window
 
         LoadDesktops();
         ShowMainStage(preserveQuery: false, select: fallback);
-    }
-
-    private void CommitCloseWindow()
-    {
-        var target = _subjectWindow;
-        var title = Native.GetWindowTitle(target);
-
-        if (!Native.IsWindow(target))
-        {
-            _reportError("That window had already closed.");
-        }
-        else if (Native.CloseWindow(target))
-        {
-            Log.Info($"asked \"{Trim(title, 60)}\" to close");
-            _closedWindows.Add(target);
-
-            // The preview outlives the window it was captured from, and showing a picture of
-            // something that is on its way out is worse than showing nothing.
-            _previews.Remove(target);
-        }
-        else
-        {
-            _reportError($"Windows would not pass the close on to “{Trim(title, 50)}”.");
-            Log.Warn($"PostMessage(WM_CLOSE) failed for \"{title}\"");
-        }
-
-        // Straight back to the list rather than closing the palette: clearing a desktop is
-        // usually several windows, not one, and the row for this one is already gone.
-        LoadDesktops();
-        ShowMainStage(preserveQuery: true);
-    }
-
-    private void SelectWindow(IntPtr hWnd)
-    {
-        if (hWnd == IntPtr.Zero || Items.ItemsSource is not IEnumerable<Row> rows)
-            return;
-
-        var list = rows.ToList();
-        var at = list.FindIndex(r => r.IsWindow && r.WindowHandle == hWnd);
-
-        if (at < 0)
-            return;
-
-        Items.SelectedIndex = at;
-        Items.ScrollIntoView(list[at]);
     }
 
     private void SelectDesktop(Guid id)
