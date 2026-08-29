@@ -241,6 +241,27 @@ public partial class PaletteWindow : Window
         }).ToList();
     }
 
+    /// <summary>
+    /// Where a desktop sorts on an empty query: the one we came from, then recent
+    /// destinations in order, then everything else by position.
+    ///
+    /// The current desktop is pushed out of the recent block entirely. Enter on it does
+    /// nothing, so with it sitting on the top row the whole go-back gesture is dead - and
+    /// it lands there easily, because leaving a desktop records it and coming back by any
+    /// route the palette does not see (Win+Ctrl+arrows, Task View, a taskbar click) leaves
+    /// it at the head of the list with you standing on it.
+    /// </summary>
+    private int GoBackRank(Row row, Dictionary<Guid, int> recency)
+    {
+        if (row.DesktopId is not { } id || id == _currentDesktop)
+            return int.MaxValue;
+
+        if (id == _state.PreviousDesktop)
+            return -1;
+
+        return recency.TryGetValue(id, out var rank) ? rank : int.MaxValue;
+    }
+
     private Dictionary<Guid, int> Recency() =>
         _state.RecentDestinations
             .Take(Math.Max(_config.RecentDestinationCount, 0))
@@ -259,8 +280,15 @@ public partial class PaletteWindow : Window
         if (_capturedWindowDesktop is not null && d.Id == _capturedWindowDesktop && d.Id != _currentDesktop)
             parts.Add("window is here");
 
-        if (recency.ContainsKey(d.Id))
-            parts.Add("recent");
+        // "previous" is the go-back target on the top row; "recent" is everything else used
+        // lately. Neither says anything useful about the desktop you are already standing on.
+        if (d.Id != _currentDesktop)
+        {
+            if (d.Id == _state.PreviousDesktop)
+                parts.Add("previous");
+            else if (recency.ContainsKey(d.Id))
+                parts.Add("recent");
+        }
 
         return string.Join("  ·  ", parts);
     }
@@ -470,7 +498,7 @@ public partial class PaletteWindow : Window
             var recency = Recency();
 
             rows = _allDesktops
-                .OrderBy(r => recency.TryGetValue(r.DesktopId!.Value, out var rank) ? rank : int.MaxValue)
+                .OrderBy(r => GoBackRank(r, recency))
                 .ThenBy(r => r.Index)
                 .ToList();
 
@@ -1126,7 +1154,7 @@ public partial class PaletteWindow : Window
     private void RecordDeparture(Guid target)
     {
         if (_currentDesktop is { } from && from != target)
-            _state.RecordDestination(from, _config.RecentDestinationCount);
+            _state.RecordDeparture(from, _config.RecentDestinationCount);
     }
 
     /// <summary>
@@ -1351,6 +1379,9 @@ public partial class PaletteWindow : Window
 
         // Drop it from recents so a deleted desktop cannot sit at the top of the list.
         _state.RecentDestinations.Remove(deleted);
+
+        if (_state.PreviousDesktop == deleted)
+            _state.PreviousDesktop = null;
 
         if (_state.LastCreatedDesktop == deleted)
             _state.LastCreatedDesktop = null;

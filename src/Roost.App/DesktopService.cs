@@ -157,34 +157,127 @@ public sealed class DesktopService : IDisposable
 
         Log.Info($"switched to {desktopId:B}");
 
-        // Claim the foreground on the destination, or the switch can be silently undone.
-        //
-        // SwitchDesktop leaves the previously focused window still holding the
-        // foreground, even though it lives on the desktop we just left. Well-behaved
-        // Win32 windows sit there quietly, but a UWP window (hosted by
-        // ApplicationFrameHost) asynchronously re-activates itself a moment later, and
-        // activating a window on another desktop makes Windows switch back to it. The
-        // result was a switch that appeared to do nothing whenever the active window was
-        // something like Settings, while working fine from Notepad.
-        //
-        // Activating a window that is already on the destination moves the foreground off
-        // the stale window, so the late re-activation becomes a foreground steal by a
-        // background app, which Windows refuses.
+        AnchorOn(desktopId);
+        HoldSwitch(desktopId);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Claims the foreground on the destination, or the switch can be silently undone.
+    ///
+    /// SwitchDesktop leaves the previously focused window still holding the foreground,
+    /// even though it lives on the desktop we just left. Well-behaved Win32 windows sit
+    /// there quietly, but a UWP window (hosted by ApplicationFrameHost) asynchronously
+    /// re-activates itself a moment later, and activating a window on another desktop
+    /// makes Windows switch back to it. The result was a switch that appeared to do
+    /// nothing whenever the active window was something like Settings, while working fine
+    /// from Notepad.
+    ///
+    /// Activating a window that is already on the destination moves the foreground off the
+    /// stale window, so the late re-activation becomes a foreground steal by a background
+    /// app, which Windows refuses.
+    /// </summary>
+    private void AnchorOn(Guid desktopId)
+    {
         var landing = TopWindowOn(desktopId);
 
         if (landing != IntPtr.Zero)
         {
             VirtualDesktops.ActivateWindow(landing);
             Log.Info($"focused \"{Truncate(Native.GetWindowTitle(landing))}\" on the destination");
-        }
-        else
-        {
-            // An empty desktop has nothing to focus. Nothing is holding the foreground
-            // that we care about either, so there is nothing to defend against.
-            Log.Info("destination has no window to focus");
+            return;
         }
 
-        return true;
+        // An empty desktop needs an anchor MORE than a busy one, not less, which is the
+        // opposite of what this used to assume ("nothing is holding the foreground that we
+        // care about"). Something is: the window that was focused when the hotkey fired,
+        // which lives on the desktop we just left. The caller closes its palette a moment
+        // later, Windows restores activation to that window, and the view snaps straight
+        // back — a switch that succeeds and is undone inside the same second, leaving a log
+        // saying it worked and a screen saying it did not.
+        //
+        // It bit hardest on the one desktop that is guaranteed to be empty, the one you
+        // have just created, so "type a name, Enter" appeared to create a desktop and then
+        // refuse to go there.
+        //
+        // The shell window belongs to no single virtual desktop, so handing it the
+        // foreground gets the stale window out of the way without dragging the view
+        // anywhere. It is only half an answer, though: Windows refuses the activation often
+        // enough that the switch still came back undone about half the time in testing,
+        // which is why HoldSwitch exists.
+        var shell = Native.GetShellWindow();
+
+        if (shell == IntPtr.Zero)
+        {
+            Log.Warn("destination is empty and there is no shell window to anchor on");
+            return;
+        }
+
+        var took = VirtualDesktops.ActivateWindow(shell);
+        Log.Info($"destination is empty, anchored on the shell window (accepted={took})");
+    }
+
+    /// <summary>How often to check that a switch has stuck, and how many times.</summary>
+    private static readonly TimeSpan DriftInterval = TimeSpan.FromMilliseconds(120);
+    private const int DriftChecks = 6;
+
+    /// <summary>
+    /// Watches the view for about three quarters of a second after a switch and puts it
+    /// back if something drags it away.
+    ///
+    /// <see cref="AnchorOn"/> is the real fix and handles the common case, but it depends
+    /// on winning a foreground handover that Windows is entitled to refuse, and on an empty
+    /// destination there is no window of the destination's own to hand it to. When it
+    /// loses, the desktop we left takes the view back within a couple of frames of the
+    /// palette closing. Nothing after that point is watching, so the user is simply left on
+    /// the wrong desktop with a log line claiming success.
+    ///
+    /// So verify instead of trusting. The timer outlives the palette (it belongs to the
+    /// application dispatcher, not the window), and each tick either finds us where we
+    /// asked to be and does nothing, or switches back and says so in the log. Bounded, so a
+    /// desktop that genuinely refuses to hold cannot turn into a fight.
+    ///
+    /// The window is short on purpose: long enough to cover an activation restore, short
+    /// enough that a deliberate Win+Ctrl+arrow a moment later is not yanked back.
+    /// </summary>
+    private void HoldSwitch(Guid desktopId)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+
+        if (dispatcher is null)
+            return;
+
+        var checks = 0;
+
+        var timer = new System.Windows.Threading.DispatcherTimer(
+            System.Windows.Threading.DispatcherPriority.Background, dispatcher)
+        {
+            Interval = DriftInterval
+        };
+
+        timer.Tick += (_, _) =>
+        {
+            if (++checks > DriftChecks)
+            {
+                timer.Stop();
+                return;
+            }
+
+            if (GetCurrentDesktopId() == desktopId)
+                return;
+
+            Log.Warn($"the view left {desktopId:B} on its own, going back (check {checks})");
+
+            var again = _internal.TrySwitchTo(desktopId);
+
+            if (again.Ok)
+                AnchorOn(desktopId);
+            else
+                timer.Stop();
+        };
+
+        timer.Start();
     }
 
     /// <summary>

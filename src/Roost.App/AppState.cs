@@ -15,6 +15,17 @@ public sealed class AppState
     /// <summary>Destination desktop GUIDs, most recently used first.</summary>
     public List<Guid> RecentDestinations { get; set; } = [];
 
+    /// <summary>
+    /// The desktop we most recently left, which the palette puts on the top row so
+    /// "hotkey, Enter" is a straight toggle back, the way Alt+Tab returns to the last
+    /// window.
+    ///
+    /// Deliberately not just RecentDestinations[0]: that list also remembers where windows
+    /// were sent, and sending a window somewhere you did not go should not change what
+    /// "go back" means.
+    /// </summary>
+    public Guid? PreviousDesktop { get; set; }
+
     /// <summary>Target for the send-to-last-created hotkey.</summary>
     public Guid? LastCreatedDesktop { get; set; }
 
@@ -64,6 +75,16 @@ public sealed class AppState
             RecentDestinations.RemoveRange(keep, RecentDestinations.Count - keep);
 
         Save();
+    }
+
+    /// <summary>
+    /// Records the desktop just left: the go-back target, and a recent destination too,
+    /// since somewhere you went is somewhere you may want to send a window.
+    /// </summary>
+    public void RecordDeparture(Guid desktopId, int keep)
+    {
+        PreviousDesktop = desktopId;
+        RecordDestination(desktopId, keep); // saves
     }
 
     public void RecordCreated(Guid desktopId)

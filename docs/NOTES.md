@@ -349,6 +349,50 @@ reach the input stack the way WPF reads it; `SendKeys.SendWait('/')` does. And a
 calling `GetWindowRect` must `SetProcessDPIAware()` first, or the rectangle it gets back is
 virtualised and every screenshot is cropped wrong.
 
+## A switch is not done when `SwitchDesktop` returns, 2026-08-29
+
+Two reports, one cause underneath the first: creating a desktop by name and pressing Enter
+created it and stayed put, and so did picking that same desktop out of the list afterwards.
+The log said `switched to {…}` both times. The screen disagreed.
+
+`SwitchDesktop` moves the view but leaves the *foreground* on the window that had it, which
+is on the desktop we just left. When the palette closes, Windows restores activation to that
+window, and activating a window on another desktop takes Windows there. So the switch lands
+and is undone two frames later. `SwitchTo` already defended against this by activating a
+window belonging to the destination — but the branch for a destination with no windows read
+"nothing is holding the foreground that we care about either, so there is nothing to defend
+against", which is backwards. An empty desktop needs the anchor more, not less, and the one
+desktop guaranteed to be empty is the one you just created.
+
+Anchoring on the shell window (which belongs to no virtual desktop) fixes the common case
+and is *not* enough on its own. Measured: `SetForegroundWindow` returned **true** and the
+view still left the destination 118 ms later. Roughly half the attempts stuck. Windows is
+entitled to hand the foreground back and sometimes does.
+
+So the switch is now verified rather than trusted. `DesktopService.HoldSwitch` arms a
+dispatcher timer for ~720 ms (6 × 120 ms) that re-switches if the view has drifted. It
+outlives the palette deliberately: the drift happens *because* the palette closed, so
+nothing owned by the palette can be the thing that watches for it. Bounded so a desktop that
+will not hold cannot become a fight, and short enough that a deliberate `Win+Ctrl+arrow` a
+moment later is not yanked back.
+
+`scripts\empty-desktop-switch.ps1` is the regression test. It needs an unelevated instance
+for the reason in the section above, and restores the elevated one when it finishes.
+
+## The go-back toggle needs the current desktop out of the way, 2026-08-29
+
+`Win+Ctrl+H, Enter` is meant to be a toggle back to the desktop you came from, the way
+Alt+Tab returns to the last window. Two things broke it.
+
+The recent list was ordered without excluding the desktop you are standing on. It reaches
+the head of that list constantly — leaving a desktop records it, and returning by any route
+the palette does not see (`Win+Ctrl+arrows`, Task View, a taskbar click) leaves it top of the
+list with you on it. Then the top row is where you already are and Enter does nothing.
+
+And the same list doubles as "where I have sent windows", so a move-and-stay put a desktop
+you never visited on the top row. `AppState.PreviousDesktop` is now tracked separately and
+always sorts first; `RecentDestinations` keeps its original job.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated
