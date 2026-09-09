@@ -180,13 +180,31 @@ public partial class PaletteWindow : Window
     private sealed record Picture(ImageSource? Image, string Caption);
 
     /// <summary>One cell of the desktop mosaic.</summary>
-    private sealed class MosaicCell
+    private sealed class MosaicCell : INotifyPropertyChanged
     {
+        public IntPtr Handle { get; init; }
         public ImageSource? Image { get; init; }
         public ImageSource? Icon { get; init; }
         public string Title { get; init; } = "";
         public double CellHeight { get; init; }
         public Visibility IconVisibility => Image is null && Icon is not null ? Visibility.Visible : Visibility.Collapsed;
+
+        private bool _selected;
+
+        /// <summary>Highlighted by the right-arrow walk through the mosaic.</summary>
+        public bool Selected
+        {
+            get => _selected;
+            set
+            {
+                _selected = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Outline)));
+            }
+        }
+
+        public Brush Outline => _selected ? Brushes.DodgerBlue : Brushes.Transparent;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
     }
 
     /// <summary>One line of the browser tab list.</summary>
@@ -236,8 +254,22 @@ public partial class PaletteWindow : Window
     /// <summary>Desktop mosaics per desktop, for the life of the palette.</summary>
     private readonly Dictionary<Guid, List<MosaicCell>> _mosaics = [];
 
-    /// <summary>Sort mode: pictures instead of rows. Tab toggles; remembered for the palette's life.</summary>
+    /// <summary>Which mosaic cell the right-arrow walk is on; -1 when the list has the arrows.</summary>
+    private int _mosaicIndex = -1;
+
+    /// <summary>
+    /// Sort mode on a monitor too narrow for three panels: the grid takes the preview's place
+    /// and Tab swaps between them. On a wide monitor both show and this is ignored.
+    /// </summary>
     private bool _gridView;
+
+    /// <summary>Sort-mode panel widths, decided with the rest of the layout. Grid zero means
+    /// the grid shares the preview's column.</summary>
+    private double _sortMainWidth, _sortPreviewWidth, _sortGridWidth;
+
+    /// <summary>Width of one tile in the grid, from the grid panel's width.</summary>
+    private double _tileWidth = 128;
+    private int _tileColumns = 4;
 
     /// <summary>Grid pictures per window, so a rebuilt row gets its picture back at once.</summary>
     private readonly Dictionary<IntPtr, ImageSource?> _tiles = [];
@@ -450,7 +482,7 @@ public partial class PaletteWindow : Window
         _stage = Stage.Main;
 
         Query.Visibility = Visibility.Visible;
-        ShowList(grid: false);
+        ApplyLayout();
 
         if (!preserveQuery)
         {
@@ -605,10 +637,14 @@ public partial class PaletteWindow : Window
             });
         }
 
+        _rebuilding = true;
         Items.ItemsSource = rows;
 
         if (rows.Count > 0)
             Items.SelectedIndex = 0;
+
+        _rebuilding = false;
+        UpdatePreview();
     }
 
     // -----------------------------------------------------------------------
@@ -685,11 +721,14 @@ public partial class PaletteWindow : Window
                 });
         }
 
+        _rebuilding = true;
         Items.ItemsSource = rows;
 
         if (rows.Count == 0)
         {
             Items.SelectedIndex = -1;
+            _rebuilding = false;
+            UpdatePreview();
             return;
         }
 
@@ -701,6 +740,8 @@ public partial class PaletteWindow : Window
 
         Items.SelectedIndex = keep >= 0 ? keep : 0;
         Items.ScrollIntoView(rows[Items.SelectedIndex]);
+        _rebuilding = false;
+        UpdatePreview();
     }
 
     /// <summary>All terms must land somewhere in the desktop's name; the score is the sum,
@@ -894,19 +935,75 @@ public partial class PaletteWindow : Window
             ? Math.Min(900, spare)
             : 0;
 
-        Banner.Width = _mainWidth;
-        MainPanel.Width = _mainWidth;
-        PreviewPanel.Width = Math.Max(1, _previewWidth);
+        // Sort mode gets the whole monitor: the queue, a big preview of the highlighted
+        // window with its tabs, and the pile as pictures. A pile of sixty is a lot to look at
+        // and there is no reason to look at it through a letterbox. Below about 1500 units
+        // there is no room for three panels, so the grid shares the preview's column.
+        _sortMainWidth = Math.Max(340, Math.Min(640, available * 0.34));
+        var rest = available - _sortMainWidth - PanelGap;
+        _sortPreviewWidth = _config.ShowWindowPreview ? Math.Max(MinPreviewWidth, Math.Min(620, rest * 0.42)) : 0;
+        _sortGridWidth = rest - _sortPreviewWidth - PanelGap;
 
-        Width = ShadowRoom + _mainWidth + (_previewWidth > 0 ? PanelGap + _previewWidth : 0);
+        if (_sortGridWidth < 460)
+        {
+            _sortGridWidth = 0;
+            _sortPreviewWidth = Math.Max(MinPreviewWidth, rest);
+        }
+
+        var gridWidth = _sortGridWidth > 0 ? _sortGridWidth : _sortPreviewWidth;
+        _tileColumns = Math.Max(2, (int)Math.Floor((gridWidth - 12) / 250));
+        _tileWidth = Math.Floor((gridWidth - 12) / _tileColumns) - 18;
+
+        ApplyLayout();
+    }
+
+    /// <summary>
+    /// Sizes the panels for the current stage. Sort mode is wider than the rest; the switch
+    /// is one resize in one layout pass, not an animation, and Reposition re-centres it in
+    /// the same message.
+    /// </summary>
+    private void ApplyLayout()
+    {
+        var sorting = _stage is Stage.Sort or Stage.SortChooseTarget;
+
+        var main = sorting ? _sortMainWidth : _mainWidth;
+        var preview = sorting ? _sortPreviewWidth : _previewWidth;
+        var grid = sorting ? _sortGridWidth : 0;
+
+        // Narrow monitor: the grid borrows the preview's column.
+        var gridShowing = _stage == Stage.Sort && (grid > 0 || _gridView);
+        var previewShowing = preview > 0 && !(gridShowing && grid == 0);
+
+        if (gridShowing && grid == 0)
+            grid = preview;
+
+        Banner.Width = main;
+        MainPanel.Width = main;
+        PreviewPanel.Width = Math.Max(1, preview);
+        GridPanel.Width = Math.Max(1, grid);
+
+        PreviewPanel.Visibility = previewShowing ? Visibility.Visible : Visibility.Collapsed;
+        GridPanel.Visibility = gridShowing ? Visibility.Visible : Visibility.Collapsed;
+
+        Width = ShadowRoom + main
+                + (previewShowing ? PanelGap + preview : 0)
+                + (gridShowing ? PanelGap + grid : 0);
     }
 
     private static readonly Duration FadeTime = new(TimeSpan.FromMilliseconds(170));
 
-    private static void Fade(UIElement element, double to)
+    /// <summary>Where the preview panel's fade is heading, which is not the same as where it
+    /// is: two fades in one dispatcher frame (out, then straight back in) used to leave the
+    /// panel invisible, because the second compared against an opacity the first had not
+    /// yet changed and did nothing, and then the first finished.</summary>
+    private double _fadeTarget = 0;
+
+    private void Fade(UIElement element, double to)
     {
-        if (Math.Abs(element.Opacity - to) < 0.01)
+        if (Math.Abs(_fadeTarget - to) < 0.01)
             return;
+
+        _fadeTarget = to;
 
         // Stop rather than hold, with the real value assigned on completion: a held
         // animation keeps ownership of the property and later assignments do nothing.
@@ -921,8 +1018,17 @@ public partial class PaletteWindow : Window
         element.BeginAnimation(OpacityProperty, fade);
     }
 
+    /// <summary>Set while a list is being refilled, so the preview is refreshed once at the
+    /// end rather than on the clear-then-select pair every refill produces.</summary>
+    private bool _rebuilding;
+
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        _mosaicIndex = -1;
+
+        if (_rebuilding)
+            return;
+
         if (Tiles.Visibility == Visibility.Visible && Items.SelectedItem is Row row
             && !ReferenceEquals(Tiles.SelectedItem, row))
         {
@@ -964,7 +1070,8 @@ public partial class PaletteWindow : Window
             _ => null
         };
 
-        var wanted = _previewWidth > 0 && (window != IntPtr.Zero || desktop is not null);
+        var wanted = PreviewPanel.Visibility == Visibility.Visible
+                     && (window != IntPtr.Zero || desktop is not null);
 
         PreviewPanel.IsHitTestVisible = wanted;
         Fade(PreviewPanel, wanted ? 1 : 0);
@@ -997,32 +1104,176 @@ public partial class PaletteWindow : Window
     {
         Mosaic.Visibility = Visibility.Collapsed;
 
-        ShowTabs(hWnd, row.Face, generation);
+        var browser = _config.ShowBrowserTabs && row.Face is { } face && BrowserTabs.IsBrowser(face.ProcessName);
+        var tabsKnown = _tabs.TryGetValue(hWnd, out var knownTabs) && knownTabs is { Count: > 0 };
+
+        if (browser && tabsKnown)
+            RenderTabs(knownTabs, generation);
+        else
+            TabsPanel.Visibility = Visibility.Collapsed;
+
+        var haveTabs = !browser || tabsKnown;
 
         if (_previews.TryGetValue(hWnd, out var cached))
         {
             ShowPicture(cached, generation);
+
+            // Picture known, tabs not (a minimized browser window the queue asked about
+            // without restoring it). Fetch them now, restoring the window if that is what it
+            // takes.
+            if (!haveTabs && _tabsInFlight.Add(hWnd))
+                FetchTabsRestoring(hWnd, row.Face!, generation);
+
             return;
         }
 
         // Enough pixels to fill the panel at 150% scaling without being upscaled and
         // blurred, and no more: this is held in memory for every row visited.
-        var capture = Math.Max(480, (int)(_previewWidth * 1.6));
+        var capture = Math.Max(480, (int)(PreviewPanel.Width * 1.6));
         var record = _ledger?.Of(hWnd);
         var minimized = Native.IsIconic(hWnd);
+        var process = row.Face?.ProcessName ?? "";
+        var fetchTabs = !haveTabs && _tabsInFlight.Add(hWnd);
 
         // Leave whatever is on screen alone until the new capture lands. Blanking first
         // makes arrowing down the list flicker through empty boxes.
         Task.Run(() =>
         {
             var picture = TakePicture(hWnd, capture, record, minimized);
+            var tabs = fetchTabs ? BrowserTabs.Read(hWnd, process) : null;
+
+            // A minimized window may have neither a picture to give nor, for Chrome, a tab
+            // strip to read: Chromium does not build the strip's accessibility tree for a
+            // window that is not showing. One restore without activation fixes both. It is
+            // invisible for a window on another desktop (cloaked throughout) and a half-second
+            // appearance behind the palette on this one. Bill asked for the picture to be
+            // fetched rather than a blank box; the tabs ride along on the same restore.
+            var needRestore = minimized && Native.IsWindow(hWnd)
+                              && (picture.Image is null || (fetchTabs && tabs is not { Count: > 0 }));
+
+            if (needRestore)
+            {
+                WhileRestored(hWnd, putBack: true, () =>
+                {
+                    if (picture.Image is null && CaptureWithRetries(hWnd, capture) is { } image)
+                    {
+                        picture = new Picture(image, "Live  ·  fetched just now");
+
+                        if (record is not null)
+                        {
+                            PictureStore.Capture(hWnd, record);
+                            _ledger?.MarkDirty();
+                        }
+                    }
+
+                    if (fetchTabs && tabs is not { Count: > 0 })
+                        tabs = BrowserTabs.Read(hWnd, process);
+                });
+
+                Log.Info($"fetched for 0x{hWnd:X}: picture={picture.Image is not null} tabs={tabs?.Count ?? 0}");
+            }
 
             Dispatcher.BeginInvoke(() =>
             {
                 _previews[hWnd] = picture;
                 ShowPicture(picture, generation);
+
+                if (fetchTabs)
+                {
+                    _tabsInFlight.Remove(hWnd);
+                    _tabs[hWnd] = tabs;
+                    RefreshDetail(hWnd);
+                    RenderTabs(tabs, generation);
+                }
             });
         });
+    }
+
+    /// <summary>Tabs for a browser window whose picture is already known: restore it if it is
+    /// minimized and will not answer otherwise.</summary>
+    private void FetchTabsRestoring(IntPtr hWnd, WindowFaces.Face face, int generation)
+    {
+        Task.Run(() =>
+        {
+            var tabs = BrowserTabs.Read(hWnd, face.ProcessName);
+
+            if (tabs is not { Count: > 0 } && Native.IsIconic(hWnd))
+                WhileRestored(hWnd, putBack: true, () => tabs = BrowserTabs.Read(hWnd, face.ProcessName));
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                _tabsInFlight.Remove(hWnd);
+                _tabs[hWnd] = tabs;
+                RefreshDetail(hWnd);
+                RenderTabs(tabs, generation);
+            });
+        });
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> with a minimized window restored but not activated, and
+    /// minimizes it again afterwards when asked. Not activating is what keeps this invisible
+    /// on another desktop and focus-neutral on this one. Worker thread only.
+    /// </summary>
+    private static void WhileRestored(IntPtr hWnd, bool putBack, Action work)
+    {
+        var wasMinimized = Native.IsIconic(hWnd);
+
+        if (wasMinimized)
+        {
+            Native.RestoreWithoutActivating(hWnd);
+            Thread.Sleep(250); // a frame or two to draw itself
+        }
+
+        try
+        {
+            work();
+        }
+        finally
+        {
+            if (wasMinimized && putBack)
+                Native.MinimizeWithoutActivating(hWnd);
+        }
+    }
+
+    /// <summary>A window that has been asleep needs a moment to draw; ask a few times.</summary>
+    private static ImageSource? CaptureWithRetries(IntPtr hWnd, int width)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (WindowPreview.Capture(hWnd, width) is { } image)
+                return image;
+
+            Thread.Sleep(400);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// F4's picture: the window restored (and, on another desktop, put back), photographed
+    /// with retries, and the stored picture refreshed. Worker thread only.
+    /// </summary>
+    private Picture FetchPicture(IntPtr hWnd, int width, WindowRecord? record, bool restoreMinimized)
+    {
+        var wasMinimized = Native.IsIconic(hWnd);
+        ImageSource? image = null;
+
+        WhileRestored(hWnd, putBack: restoreMinimized, () => image = CaptureWithRetries(hWnd, width));
+
+        if (image is null)
+        {
+            Log.Info($"could not get a picture of 0x{hWnd:X} even after restoring it");
+            return new Picture(null, "No preview available: the app would not draw itself.");
+        }
+
+        if (record is not null)
+        {
+            PictureStore.Capture(hWnd, record);
+            _ledger?.MarkDirty();
+        }
+
+        return new Picture(image, wasMinimized ? "Live  ·  fetched just now" : "Live");
     }
 
     /// <summary>
@@ -1072,31 +1323,6 @@ public partial class PaletteWindow : Window
 
         PreviewCaption.Text = picture.Caption;
         PreviewCaption.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    /// <summary>
-    /// Asks a browser window for its tabs and lists them under the picture. Only browsers are
-    /// asked, only when highlighted, and only once per palette: the asking is what switches
-    /// the browser into its accessibility mode, so it is kept to a minimum.
-    /// </summary>
-    private void ShowTabs(IntPtr hWnd, WindowFaces.Face? face, int generation)
-    {
-        if (!_config.ShowBrowserTabs || face is null || !BrowserTabs.IsBrowser(face.ProcessName))
-        {
-            TabsPanel.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        if (_tabs.TryGetValue(hWnd, out var known))
-        {
-            RenderTabs(known, generation);
-            return;
-        }
-
-        // Keep the previous window's list off the screen while this one is fetched.
-        TabsPanel.Visibility = Visibility.Collapsed;
-
-        FetchTabs(hWnd, face, tabs => RenderTabs(tabs, generation));
     }
 
     /// <summary>Reads a browser's tabs off the UI thread, once, and calls back on it.</summary>
@@ -1184,7 +1410,7 @@ public partial class PaletteWindow : Window
             return;
         }
 
-        const int most = 6;
+        const int most = 8;
 
         var handles = _windowsByDesktop.TryGetValue(desktopId, out var all) ? all.Take(most).ToList() : [];
 
@@ -1220,6 +1446,7 @@ public partial class PaletteWindow : Window
 
                 cells.Add(new MosaicCell
                 {
+                    Handle = job.Handle,
                     Image = image,
                     Icon = job.Face.Icon,
                     Title = job.Title,
@@ -1235,18 +1462,41 @@ public partial class PaletteWindow : Window
         });
     }
 
+    /// <summary>Moves the mosaic highlight; below zero hands the arrows back to the list.</summary>
+    private void SelectMosaic(List<MosaicCell> cells, int index)
+    {
+        for (var i = 0; i < cells.Count; i++)
+            cells[i].Selected = i == index;
+
+        _mosaicIndex = index < 0 ? -1 : index;
+
+        if (_mosaicIndex >= 0)
+            PreviewCaption.Text = $"{cells[_mosaicIndex].Title}  ·  Enter to go to it";
+        else if (Items.SelectedItem is Row { DesktopId: { } d })
+            PreviewCaption.Text = MosaicCaption(d, cells.Count);
+    }
+
+    private string MosaicCaption(Guid desktopId, int shown)
+    {
+        var count = CountOn(desktopId);
+        return $"On {NameOf(desktopId)}  ·  {count} window{(count == 1 ? "" : "s")}"
+               + (count > shown ? $"  ·  showing {shown}" : "")
+               + (shown > 0 ? "  ·  → to pick one" : "");
+    }
+
     private void RenderMosaic(Guid desktopId, List<MosaicCell> cells, int generation)
     {
         if (generation != _previewGeneration || _closing)
             return;
 
-        var count = CountOn(desktopId);
+        foreach (var cell in cells)
+            cell.Selected = false;
+        _mosaicIndex = -1;
 
         Mosaic.ItemsSource = cells;
         Mosaic.Visibility = cells.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        PreviewCaption.Text = $"On {NameOf(desktopId)}  ·  {count} window{(count == 1 ? "" : "s")}"
-                              + (count > cells.Count ? $"  ·  showing {cells.Count}" : "");
+        PreviewCaption.Text = MosaicCaption(desktopId, cells.Count);
         PreviewCaption.Visibility = Visibility.Visible;
     }
 
@@ -1268,33 +1518,25 @@ public partial class PaletteWindow : Window
         var onCurrent = _desktops.GetWindowDesktopId(hWnd) == _currentDesktop;
         var minimized = Native.IsIconic(hWnd);
 
-        if (minimized)
-            Native.RestoreWithoutActivating(hWnd);
+        Log.Info($"F4 on 0x{hWnd:X} \"{Native.GetWindowTitle(hWnd)}\" minimized={minimized} onCurrent={onCurrent}");
 
         if (onCurrent)
+        {
+            if (minimized)
+                Native.RestoreWithoutActivating(hWnd);
+
             Native.BringToTopWithoutActivating(hWnd);
+        }
 
         var record = _ledger?.Of(hWnd);
-        var capture = Math.Max(480, (int)(_previewWidth * 1.6));
+        var capture = Math.Max(480, (int)(PreviewPanel.Width * 1.6));
         var generation = _previewGeneration;
 
-        Task.Run(async () =>
+        Task.Run(() =>
         {
-            // A freshly restored window needs a frame or two to draw itself.
-            await Task.Delay(350);
-
-            var picture = TakePicture(hWnd, capture, record, minimized: false);
-
-            if (record is not null && picture.Image is not null)
-            {
-                PictureStore.Capture(hWnd, record);
-                _ledger?.MarkDirty();
-            }
-
-            // Only the invisible case is tidied up; a window brought up behind the palette
-            // is meant to stay.
-            if (!onCurrent && minimized)
-                Native.MinimizeWithoutActivating(hWnd);
+            // On this desktop the window stays up behind the palette, which is the point of
+            // the key. On another desktop nothing is visible, so it is put back afterwards.
+            var picture = FetchPicture(hWnd, capture, record, restoreMinimized: !onCurrent);
 
             _ = Dispatcher.BeginInvoke(() =>
             {
@@ -1465,17 +1707,14 @@ public partial class PaletteWindow : Window
 
         if (key is Key.Up or Key.Down or Key.PageUp or Key.PageDown && !ctrl)
         {
-            // Reordering owns Ctrl+arrows; plain arrows always move the selection. In the
-            // tile grid a row of the list is a row of tiles, so up and down jump by columns.
-            var stride = _stage == Stage.Sort && _gridView ? TileColumns() : 1;
-
+            // Reordering owns Ctrl+arrows; plain arrows always move the selection.
             e.Handled = true;
             MoveSelection(key switch
             {
-                Key.Up => -stride,
-                Key.Down => stride,
-                Key.PageUp => -8 * stride,
-                _ => 8 * stride
+                Key.Up => -1,
+                Key.Down => 1,
+                Key.PageUp => -8,
+                _ => 8
             });
             return;
         }
@@ -1525,6 +1764,14 @@ public partial class PaletteWindow : Window
 
         switch (key)
         {
+            // A window picked out of the mosaic: go to it, the way Enter on its own row would.
+            case Key.Enter when !ctrl && !alt && _mosaicIndex >= 0
+                                && Mosaic.ItemsSource is List<MosaicCell> chosen
+                                && _mosaicIndex < chosen.Count:
+                e.Handled = true;
+                OpenWindow(chosen[_mosaicIndex].Handle);
+                break;
+
             case Key.Enter:
                 e.Handled = true;
                 Confirm(alt ? ConfirmAction.MoveAndFollow : ctrl ? ConfirmAction.MoveAndStay : ConfirmAction.Go);
@@ -1538,6 +1785,20 @@ public partial class PaletteWindow : Window
             case Key.F3:
                 e.Handled = true;
                 ShowSortStage();
+                break;
+
+            // Right walks into the mosaic beside a desktop row; left walks back out. The
+            // search box keeps the arrows while there is text for the caret to move through.
+            case Key.Right when desktop is not null && Mosaic.Visibility == Visibility.Visible
+                                && Mosaic.ItemsSource is List<MosaicCell> { Count: > 0 } cells
+                                && (Query.Text.Length == 0 || Query.CaretIndex == Query.Text.Length):
+                e.Handled = true;
+                SelectMosaic(cells, Math.Min(_mosaicIndex + 1, cells.Count - 1));
+                break;
+
+            case Key.Left when _mosaicIndex >= 0 && Mosaic.ItemsSource is List<MosaicCell> back:
+                e.Handled = true;
+                SelectMosaic(back, _mosaicIndex - 1);
                 break;
 
             case Key.F4 when Items.SelectedItem is Row { IsWindow: true } shown:
@@ -1578,16 +1839,6 @@ public partial class PaletteWindow : Window
 
     private void MoveSelection(int delta)
     {
-        // In the tile grid, walk the tiles: it has no separator row, so a stride of one grid
-        // row is exactly the column count, which is not true of the list behind it.
-        if (_stage == Stage.Sort && _gridView && Tiles.Items.Count > 0)
-        {
-            var tile = Math.Clamp(Tiles.SelectedIndex + delta, 0, Tiles.Items.Count - 1);
-            Tiles.SelectedIndex = tile;
-            Tiles.ScrollIntoView(Tiles.Items[tile]);
-            return;
-        }
-
         var count = Items.Items.Count;
         if (count == 0)
             return;
@@ -1621,12 +1872,19 @@ public partial class PaletteWindow : Window
 
     private void OpenSelectedWindow()
     {
-        if (_closing || Items.SelectedItem is not Row { IsWindow: true } row)
+        if (Items.SelectedItem is Row { IsWindow: true } row)
+            OpenWindow(row.WindowHandle);
+    }
+
+    /// <summary>Switches to a window's desktop and focuses it, then closes.</summary>
+    private void OpenWindow(IntPtr hWnd)
+    {
+        if (_closing)
             return;
 
         // The live filter normally removes closed windows. Check once more before hiding
         // so a close between the last keystroke and Enter can be repaired in place.
-        if (!Native.IsWindow(row.WindowHandle) || Native.GetWindowTitle(row.WindowHandle).Length == 0)
+        if (!Native.IsWindow(hWnd) || Native.GetWindowTitle(hWnd).Length == 0)
         {
             _reportError("That window closed while it was selected.");
             ApplyFilter(Query.Text);
@@ -1638,7 +1896,7 @@ public partial class PaletteWindow : Window
 
         try
         {
-            if (_desktops.FocusWindow(row.WindowHandle, out var target, out var error))
+            if (_desktops.FocusWindow(hWnd, out var target, out var error))
                 RecordDeparture(target);
             else
                 _reportError(error ?? "Could not focus that window.");
@@ -2052,7 +2310,7 @@ public partial class PaletteWindow : Window
         _stage = Stage.Sort;
 
         Query.Visibility = Visibility.Visible;
-        ShowList(grid: _gridView);
+        ApplyLayout();
 
         if (!preserveQuery)
         {
@@ -2070,8 +2328,8 @@ public partial class PaletteWindow : Window
             "F4  show it",
             "Ctrl+Space  mark",
             "Ctrl+A  mark all shown",
-            _gridView ? "Tab  list" : "Tab  pictures",
-            "Esc  back");
+            _sortGridWidth > 0 ? "" : _gridView ? "Tab  preview" : "Tab  pictures",
+            "Esc  back").Replace("            ", "      ");
 
         PrepareHeight();
         ApplySortFilter(Query.Text, select);
@@ -2168,8 +2426,8 @@ public partial class PaletteWindow : Window
                     SuggestionGuess = suggestion?.Guess ?? false,
                     SuggestionNone = suggestion is null && livedHere,
                     SuggestionTarget = suggestion?.Desktop,
-                    TileWidth = TileWidth,
-                    TileHeight = Math.Round(TileWidth * 0.62),
+                    TileWidth = _tileWidth,
+                    TileHeight = Math.Round(_tileWidth * 0.62),
                     Tile = _tiles.TryGetValue(hWnd, out var tile) ? tile : null
                 });
             }
@@ -2189,6 +2447,7 @@ public partial class PaletteWindow : Window
                 rows.Insert(firstPlain, new Row { Selectable = false, Display = "— no suggestion —" });
         }
 
+        _rebuilding = true;
         Items.ItemsSource = rows;
         _sortRows = rows;
 
@@ -2198,7 +2457,8 @@ public partial class PaletteWindow : Window
         if (rows.Count == 0)
         {
             Items.SelectedIndex = -1;
-            UpdateHint();
+            _rebuilding = false;
+            UpdatePreview();
             return;
         }
 
@@ -2216,9 +2476,16 @@ public partial class PaletteWindow : Window
         Items.SelectedIndex = index;
 
         if (index >= 0)
+        {
             Items.ScrollIntoView(rows[index]);
+            Tiles.SelectedItem = rows[index];
+            Tiles.ScrollIntoView(rows[index]);
+        }
 
-        if (_gridView)
+        _rebuilding = false;
+        UpdatePreview();
+
+        if (GridPanel.Visibility == Visibility.Visible)
             StartTiles(rows);
 
         // Tab counts for the browser windows in the queue, filled in as they arrive. Only
@@ -2270,37 +2537,12 @@ public partial class PaletteWindow : Window
                 ShowIt(row.WindowHandle);
                 break;
 
-            case Key.Tab:
+            case Key.Tab when _sortGridWidth == 0:
                 e.Handled = true;
                 _gridView = !_gridView;
                 ShowSortStage(preserveQuery: true);
                 break;
-
-            // In the grid, left and right walk the tiles and up and down jump a row of them.
-            // The search box keeps left and right once there is text to move a caret through.
-            case Key.Left when _gridView && (ctrl || Query.Text.Length == 0):
-                e.Handled = true;
-                MoveSelection(-1);
-                break;
-
-            case Key.Right when _gridView && (ctrl || Query.Text.Length == 0):
-                e.Handled = true;
-                MoveSelection(+1);
-                break;
         }
-    }
-
-    private const double TileWidth = 128;
-
-    /// <summary>How many tiles fit across the grid at its current width.</summary>
-    private int TileColumns() =>
-        Math.Max(1, (int)Math.Floor(Math.Max(Tiles.ActualWidth, _mainWidth - 24) / (TileWidth + 14)));
-
-    /// <summary>Swaps between the row list and the tile grid. Both are always populated.</summary>
-    private void ShowList(bool grid)
-    {
-        Items.Visibility = grid ? Visibility.Collapsed : Visibility.Visible;
-        Tiles.Visibility = grid ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnTileSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2329,7 +2571,7 @@ public partial class PaletteWindow : Window
             return;
 
         _tilesRunning = true;
-        var width = (int)(TileWidth * 2.2);
+        var width = (int)(_tileWidth * 2.2);
 
         Task.Run(() =>
         {
@@ -2356,7 +2598,8 @@ public partial class PaletteWindow : Window
                 _tilesRunning = false;
 
                 // Rows that arrived while this pass ran (a filter change, a send) get theirs now.
-                if (_gridView && _stage == Stage.Sort && Items.ItemsSource is List<Row> latest)
+                if (GridPanel.Visibility == Visibility.Visible && _stage == Stage.Sort
+                    && Items.ItemsSource is List<Row> latest)
                     StartTiles(latest);
             });
         });
@@ -2508,7 +2751,7 @@ public partial class PaletteWindow : Window
         _stage = Stage.SortChooseTarget;
         _pending = windows;
         _sortAnchor = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
-        ShowList(grid: false);
+        ApplyLayout();
 
         HeaderText.Text = windows.Count == 1
             ? $"Send  “{Trim(_windowTitles.TryGetValue(windows[0], out var t) ? t : Native.GetWindowTitle(windows[0]), 60)}”  to:"
@@ -2573,11 +2816,15 @@ public partial class PaletteWindow : Window
                 });
         }
 
+        _rebuilding = true;
         Items.ItemsSource = rows;
         Items.SelectedIndex = rows.Count > 0 ? 0 : -1;
 
         if (rows.Count > 0)
             Items.ScrollIntoView(rows[0]);
+
+        _rebuilding = false;
+        UpdatePreview();
     }
 
     private void CommitSortTarget(bool follow)
@@ -2677,16 +2924,17 @@ public partial class PaletteWindow : Window
         // Root is a two-row grid: the banner, then the list panel beside the preview.
         UpdateLayout();
 
-        // Whichever of the two lists is showing is the one whose height is not chrome.
-        var showing = Tiles.Visibility == Visibility.Visible ? Tiles.ActualHeight : Items.ActualHeight;
-        var listChrome = Math.Max(MainPanel.ActualHeight - showing, 0);
+        var listChrome = Math.Max(MainPanel.ActualHeight - Items.ActualHeight, 0);
 
         var chrome = Root.Margin.Top + Root.Margin.Bottom
                      + Banner.ActualHeight + Banner.Margin.Bottom
                      + listChrome;
 
         Items.MaxHeight = Math.Max(160, budget - chrome);
-        Tiles.MaxHeight = Items.MaxHeight;
+
+        // The grid stands beside the list and must not outgrow it. Its own chrome is the
+        // panel margin around the ListBox.
+        Tiles.MaxHeight = Math.Max(120, listChrome + Items.MaxHeight - 12);
 
         // Only the pass that runs against a window on screen is worth recording. The one in
         // the constructor measures a window that does not exist yet and reports zeroes.

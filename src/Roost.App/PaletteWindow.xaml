@@ -89,6 +89,7 @@
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
 
         <!-- Where you are right now, independent of whatever this palette is about to do.
@@ -341,74 +342,6 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
 
-                <!-- Sort mode's other face: the same rows as pictures, Win+Tab style, for seeing
-                     the whole pile at once and spotting the ones that go together. Tab flips
-                     between this and the list. It shares the list's row objects and follows its
-                     selection, so nothing is computed twice and the keys need no second set of
-                     handlers. -->
-                <ListBox x:Name="Tiles"
-                         Grid.Row="2"
-                         Margin="6,0,6,4"
-                         Background="Transparent"
-                         BorderThickness="0"
-                         Visibility="Collapsed"
-                         Foreground="{StaticResource TextBrush}"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         SelectionChanged="OnTileSelectionChanged"
-                         PreviewMouseLeftButtonUp="OnItemClick">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem" BasedOn="{StaticResource RowStyle}">
-                            <Setter Property="Padding" Value="5"/>
-                            <Setter Property="Margin" Value="2"/>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel/>
-                        </ItemsPanelTemplate>
-                    </ListBox.ItemsPanel>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Width="{Binding TileWidth}">
-                                <Grid>
-                                    <Border Background="#FF26272B" CornerRadius="3" Height="{Binding TileHeight}">
-                                        <Grid>
-                                            <Image Source="{Binding Tile}"
-                                                   Stretch="Uniform"
-                                                   StretchDirection="DownOnly"
-                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
-                                            <Image Source="{Binding Icon}"
-                                                   Width="22" Height="22"
-                                                   Visibility="{Binding TileIconVisibility}"
-                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
-                                        </Grid>
-                                    </Border>
-                                    <Border Width="18" Height="18" CornerRadius="9"
-                                            Margin="0,6,6,0"
-                                            HorizontalAlignment="Right" VerticalAlignment="Top"
-                                            Background="{StaticResource AccentBrush}"
-                                            Visibility="{Binding MarkVisibility}">
-                                        <TextBlock Text="✓" FontSize="11" Foreground="White"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                </Grid>
-                                <TextBlock Text="{Binding Display}"
-                                           FontSize="11" Margin="0,5,0,0"
-                                           ToolTip="{Binding Display}"
-                                           TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding Detail}"
-                                           FontSize="10" Opacity="0.85"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{Binding Accent, TargetNullValue={StaticResource DimBrush}}"/>
-                                <TextBlock Text="{Binding Suggestion}"
-                                           FontSize="10" Margin="0,2,0,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{StaticResource AccentBrush}"/>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-
                 <!-- The full key list lives here. With no other discovery surface it has to
                      be complete, so it wraps rather than truncating. -->
                 <TextBlock x:Name="FooterText"
@@ -470,6 +403,8 @@
                                 <StackPanel Margin="4">
                                     <Border Background="#FF26272B"
                                             CornerRadius="3"
+                                            BorderThickness="2"
+                                            BorderBrush="{Binding Outline}"
                                             Height="{Binding CellHeight}">
                                         <Grid>
                                             <Image Source="{Binding Image}"
@@ -540,6 +475,80 @@
                     </StackPanel>
                 </Border>
             </StackPanel>
+        </Border>
+        <Border x:Name="GridPanel"
+                Grid.Row="1"
+                Grid.Column="2"
+                Margin="10,0,0,0"
+                VerticalAlignment="Top"
+                Visibility="Collapsed"
+                Style="{StaticResource BoxStyle}">
+                <!-- Sort mode's third panel: the whole pile as pictures, Win+Tab style, beside
+                     the list and the big preview, so the eye can find the three that go together
+                     while the keyboard works the queue. Shares the list's row objects and follows
+                     its selection both ways, so nothing is computed twice and the keys need no
+                     second set of handlers. On a monitor without room for three panels it takes
+                     the preview's place and Tab swaps between them. -->
+                <ListBox x:Name="Tiles"
+                         Margin="6"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Foreground="{StaticResource TextBrush}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         SelectionChanged="OnTileSelectionChanged"
+                         PreviewMouseLeftButtonUp="OnItemClick">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem" BasedOn="{StaticResource RowStyle}">
+                            <Setter Property="Padding" Value="5"/>
+                            <Setter Property="Margin" Value="2"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Width="{Binding TileWidth}">
+                                <Grid>
+                                    <Border Background="#FF26272B" CornerRadius="3" Height="{Binding TileHeight}">
+                                        <Grid>
+                                            <Image Source="{Binding Tile}"
+                                                   Stretch="Uniform"
+                                                   StretchDirection="DownOnly"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <Image Source="{Binding Icon}"
+                                                   Width="22" Height="22"
+                                                   Visibility="{Binding TileIconVisibility}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border Width="18" Height="18" CornerRadius="9"
+                                            Margin="0,6,6,0"
+                                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                                            Background="{StaticResource AccentBrush}"
+                                            Visibility="{Binding MarkVisibility}">
+                                        <TextBlock Text="✓" FontSize="11" Foreground="White"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                </Grid>
+                                <TextBlock Text="{Binding Display}"
+                                           FontSize="11" Margin="0,5,0,0"
+                                           ToolTip="{Binding Display}"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Detail}"
+                                           FontSize="10" Opacity="0.85"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{Binding Accent, TargetNullValue={StaticResource DimBrush}}"/>
+                                <TextBlock Text="{Binding Suggestion}"
+                                           FontSize="10" Margin="0,2,0,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{StaticResource AccentBrush}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
         </Border>
     </Grid>
 </Window>

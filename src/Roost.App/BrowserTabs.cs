@@ -55,43 +55,20 @@ public static class BrowserTabs
         try
         {
             var root = AutomationElement.FromHandle(hWnd);
-            var condition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
-            var items = root.FindAll(TreeScope.Descendants, condition);
 
-            if (items.Count == 0)
-                return null;
-
-            // A web page can contain its own tab controls (Chrome's own "What's New" page
-            // does), and those come back as TabItems too. The browser's strip is the one
-            // whose parent does not live inside the web content host. Group by parent and
-            // take the strip; if several qualify, the longest is the strip.
-            var strips = new Dictionary<AutomationElement, List<Tab>>();
-            var walker = TreeWalker.ControlViewWalker;
-
-            foreach (AutomationElement item in items)
+            // Chromium's strip does not always answer the first time: the accessibility tree
+            // is built lazily and a window nobody has asked about before can hand back only
+            // the page's own tab controls. One more ask after a beat is enough in practice.
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                var parent = walker.GetParent(item);
-                if (parent is null || IsInsideWebContent(parent, walker))
-                    continue;
+                var tabs = ReadOnce(root);
+                if (tabs is { Count: > 0 })
+                    return tabs;
 
-                if (!strips.TryGetValue(parent, out var list))
-                    strips[parent] = list = [];
-
-                var active = false;
-                try
-                {
-                    if (item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern))
-                        active = ((SelectionItemPattern)pattern).Current.IsSelected;
-                }
-                catch
-                {
-                    // Not every tab answers; an unknown selection state is just "not front".
-                }
-
-                list.Add(new Tab(Clean(item.Current.Name), active));
+                Thread.Sleep(300);
             }
 
-            return strips.Values.OrderByDescending(l => l.Count).FirstOrDefault();
+            return null;
         }
         catch (Exception ex)
         {
@@ -100,28 +77,109 @@ public static class BrowserTabs
         }
     }
 
-    private static bool IsInsideWebContent(AutomationElement element, TreeWalker walker)
+    private static readonly PropertyCondition TabItems =
+        new(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+
+    private static List<Tab>? ReadOnce(AutomationElement root)
     {
-        // Bounded walk: the tab strip sits a handful of levels below the window.
-        for (var depth = 0; element is not null && depth < 12; depth++)
+        // The direct route: Chromium's tab strip is a views control whose accessibility class
+        // name is its C++ class, TabContainerImpl (verified 2026-09-09 on Chrome 140-era). Its
+        // children are the tabs, in order, and nothing on a web page can be inside it.
+        var strip = root.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ClassNameProperty, "TabContainerImpl"));
+
+        if (strip is not null)
         {
-            string? cls;
+            var direct = Collect(strip.FindAll(TreeScope.Children, TabItems));
+            if (direct.Count > 0)
+                return direct;
+        }
+
+        // Fallback for a Chromium that has renamed the class: every TabItem in the window,
+        // grouped by parent. A web page can contain its own tab controls (a site's "Meta Ads
+        // | Google Ads" switcher, Chrome's own "What's New" page), and everything on a page
+        // sits under a Document element, which the browser's strip never does. Drop groups
+        // under a Document; of the rest, the one nearest the window root is the strip.
+        var items = root.FindAll(TreeScope.Descendants, TabItems);
+        var walker = TreeWalker.ControlViewWalker;
+        var strips = new Dictionary<AutomationElement, (int Depth, List<Tab> Tabs)>();
+
+        foreach (AutomationElement item in items)
+        {
+            var parent = walker.GetParent(item);
+            if (parent is null)
+                continue;
+
+            if (!strips.TryGetValue(parent, out var group))
+            {
+                var depth = DepthOutsideDocument(parent, root, walker);
+                if (depth < 0)
+                    continue; // inside the page
+
+                strips[parent] = group = (depth, []);
+            }
+
+            group.Tabs.Add(Describe(item));
+        }
+
+        return strips.Values
+            .OrderBy(s => s.Depth)
+            .ThenByDescending(s => s.Tabs.Count)
+            .Select(s => s.Tabs)
+            .FirstOrDefault();
+    }
+
+    private static List<Tab> Collect(AutomationElementCollection items)
+    {
+        var tabs = new List<Tab>(items.Count);
+        foreach (AutomationElement item in items)
+            tabs.Add(Describe(item));
+        return tabs;
+    }
+
+    private static Tab Describe(AutomationElement item)
+    {
+        var active = false;
+        try
+        {
+            if (item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern))
+                active = ((SelectionItemPattern)pattern).Current.IsSelected;
+        }
+        catch
+        {
+            // Not every tab answers; an unknown selection state is just "not front".
+        }
+
+        return new Tab(Clean(item.Current.Name), active);
+    }
+
+    /// <summary>
+    /// How many levels below the window an element sits, or -1 if any ancestor is a
+    /// Document (web content) or the legacy render-widget host class. Bounded: the strip
+    /// is a handful of levels down; a page's controls can be dozens.
+    /// </summary>
+    private static int DepthOutsideDocument(AutomationElement element, AutomationElement root, TreeWalker walker)
+    {
+        var depth = 0;
+
+        for (var e = element; e is not null && depth < 24; e = walker.GetParent(e), depth++)
+        {
             try
             {
-                cls = element.Current.ClassName;
+                if (Automation.Compare(e, root))
+                    return depth;
+
+                var type = e.Current.ControlType;
+                if (type == ControlType.Document || e.Current.ClassName == "Chrome_RenderWidgetHostHWND")
+                    return -1;
             }
             catch
             {
-                return false;
+                return -1;
             }
-
-            if (cls == "Chrome_RenderWidgetHostHWND")
-                return true;
-
-            element = walker.GetParent(element);
         }
 
-        return false;
+        return depth;
     }
 
     private static string Clean(string name) => HoverCardSuffix.Replace(name ?? "", "").Trim();
