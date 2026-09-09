@@ -1453,7 +1453,7 @@ public partial class PaletteWindow : Window
 
         return new Picture(null, minimized
             ? "Minimized, and Roost has never seen it open.\nF4 brings it up behind Roost and takes its picture."
-            : "No preview available");
+            : "No picture yet. This app has stopped drawing the window while it is covered\n(Obsidian and Chrome do this). Open it once and Roost will keep a picture from then on.");
     }
 
     private static string Ago(DateTime? utc)
@@ -1837,6 +1837,7 @@ public partial class PaletteWindow : Window
 
             case Stage.Sort:
                 UpdateTypedTarget();
+                ApplySortFilter(Query.Text);
                 break;
 
             case Stage.SortChooseTarget:
@@ -2572,13 +2573,13 @@ public partial class PaletteWindow : Window
         HeaderText.Text = SortHeader();
 
         FooterText.Text = string.Join("      ",
-            "type a desktop, Enter  send it there",
+            "type  filter, or name a desktop and Enter sends there",
             "Enter  send to the suggestion",
             "Ctrl+Enter  pick from a list",
             "↓  leave it here, next",
             "F4  show it",
             "Ctrl+Space  mark",
-            "Ctrl+A  mark all",
+            "Ctrl+A  mark all shown",
             "Delete  close it",
             "Esc  back");
 
@@ -2619,9 +2620,13 @@ public partial class PaletteWindow : Window
     /// </summary>
     private void ApplySortFilter(string query, IntPtr select = default)
     {
-        // Typing in sort mode names a destination (see UpdateTypedTarget), so the queue is
-        // never filtered: the whole pile stays in view and Ctrl+A means all of it.
-        var terms = Array.Empty<string>();
+        // Typing in sort mode does two things at once: it narrows the queue to the windows
+        // that match (title, app), and if it also names a desktop, Enter sends there (see
+        // UpdateTypedTarget). "obsidian" shows the Obsidian windows and offers the Obsidian
+        // desktop, which is usually the whole job. When no window matches the text, the queue
+        // is left whole so the highlighted window can still be sent to the named desktop.
+        query = query.Trim();
+        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
         // Which window to leave highlighted: the one asked for (the row after a sent one),
         // else the one already highlighted, else the top.
@@ -2686,6 +2691,13 @@ public partial class PaletteWindow : Window
                     TileHeight = Math.Round(_tileWidth * 0.62),
                     Tile = _tiles.TryGetValue(hWnd, out var tile) ? tile : null
                 });
+            }
+
+            if (rows.Count == 0 && terms.Length > 0 && _typedTarget is not null)
+            {
+                // Nothing matched as a window; the text is a destination. Show the whole queue.
+                ApplySortFilter("", select);
+                return;
             }
 
             static int Group(Row r) => r.SuggestionTarget is null ? 2 : r.SuggestionGuess ? 1 : 0;
@@ -2783,9 +2795,7 @@ public partial class PaletteWindow : Window
 
         _typedTarget = best.d?.Id;
 
-        QueryEcho.Text = best.d is not null
-            ? $"Enter  →  {best.d.DisplayName}"
-            : $"Enter  →  create  “{query}”";
+        QueryEcho.Text = best.d is not null ? $"Enter  →  {best.d.DisplayName}" : "";
 
         UpdateHint();
     }
@@ -2804,7 +2814,7 @@ public partial class PaletteWindow : Window
 
             // Something typed: that is the destination, for the highlighted window or the
             // marked ones. The box clears afterwards so the next Enter is a considered one.
-            case Key.Enter when Query.Text.Trim().Length > 0:
+            case Key.Enter when Query.Text.Trim().Length > 0 && _typedTarget is not null:
                 e.Handled = true;
                 SendTyped(row);
                 break;
@@ -2970,26 +2980,8 @@ public partial class PaletteWindow : Window
         if (windows.Count == 0)
             return;
 
-        Guid target;
-
-        if (_typedTarget is { } known)
-        {
-            target = known;
-        }
-        else
-        {
-            var name = Query.Text.Trim();
-
-            if (!_desktops.CreateDesktop(name, _config.InsertNewDesktopAfterCurrent, out var created, out var error))
-            {
-                _reportError(error ?? "Could not create the desktop.");
-                return;
-            }
-
-            _state.RecordCreated(created);
-            _state.SnapshotNames(_desktops.List());
-            target = created;
-        }
+        if (_typedTarget is not { } target)
+            return;
 
         MoveMany(windows, target, row?.WindowHandle ?? IntPtr.Zero, keepQuery: false);
     }
