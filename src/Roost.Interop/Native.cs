@@ -90,6 +90,39 @@ public static class Native
     public static void PlaceBelowWithoutActivating(IntPtr hWnd, IntPtr above) =>
         SetWindowPos(hWnd, above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint attach, uint attachTo, bool attaching);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    /// <summary>
+    /// Takes the foreground back after this process gave it away on purpose. Windows only
+    /// honours SetForegroundWindow from the process that has the foreground or last got
+    /// input; attaching to the current foreground thread's input queue for the duration of
+    /// the call makes Windows treat the two as one input context. No keystrokes involved.
+    /// </summary>
+    public static bool ForceForeground(IntPtr hWnd)
+    {
+        var current = GetForegroundWindow();
+        if (current == hWnd)
+            return true;
+
+        var theirs = GetWindowThreadProcessId(current, out _);
+        var mine = GetCurrentThreadId();
+        var attached = theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true);
+
+        try
+        {
+            return SetForegroundWindow(hWnd);
+        }
+        finally
+        {
+            if (attached)
+                AttachThreadInput(mine, theirs, false);
+        }
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 

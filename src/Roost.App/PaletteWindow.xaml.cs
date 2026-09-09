@@ -245,6 +245,9 @@ public partial class PaletteWindow : Window
     /// <summary>Sort mode: how many windows have left this desktop during this visit.</summary>
     private int _sent;
 
+    /// <summary>Set while F4 has given another window the foreground; Deactivated is ignored.</summary>
+    private bool _peeking;
+
     /// <summary>Sort mode: windows asked to close. Hidden from the queue at once, since an
     /// app takes a moment to go and may first ask about unsaved work.</summary>
     private readonly HashSet<IntPtr> _closed = [];
@@ -388,7 +391,13 @@ public partial class PaletteWindow : Window
 
         SizeChanged += (_, _) => KeepOnScreen();
 
-        Deactivated += (_, _) => Cancel();
+        // F4 hands the foreground to another window on purpose for a moment; that must not
+        // read as the user clicking away.
+        Deactivated += (_, _) =>
+        {
+            if (!_peeking)
+                Cancel();
+        };
     }
 
     // -----------------------------------------------------------------------
@@ -1452,8 +1461,8 @@ public partial class PaletteWindow : Window
                 (minimized ? "Minimized  ·  " : "") + $"picture from {Ago(record.Pictured)}");
 
         return new Picture(null, minimized
-            ? "Minimized, and Roost has never seen it open.\nF4 brings it up behind Roost and takes its picture."
-            : "No picture yet. Chrome and Obsidian stop drawing a window that is covered or on\nanother desktop. Roost photographs every window on a desktop when you arrive on it,\nso this fills in as you move around.");
+            ? "Minimized, and Roost has never seen it open.\nF4 shows it for a moment and takes its picture."
+            : "No picture yet. Chrome and Obsidian stop drawing a window that is covered.\nF4 shows it for a moment and takes its picture; opening it yourself does the same.");
     }
 
     private static string Ago(DateTime? utc)
@@ -1733,7 +1742,7 @@ public partial class PaletteWindow : Window
     /// </summary>
     private void ShowIt(IntPtr hWnd)
     {
-        if (!Native.IsWindow(hWnd))
+        if (!Native.IsWindow(hWnd) || _peeking)
             return;
 
         var onCurrent = _desktops.GetWindowDesktopId(hWnd) == _currentDesktop;
@@ -1741,22 +1750,62 @@ public partial class PaletteWindow : Window
 
         Log.Info($"F4 on 0x{hWnd:X} \"{Native.GetWindowTitle(hWnd)}\" minimized={minimized} onCurrent={onCurrent}");
 
-        if (onCurrent)
-        {
-            if (minimized)
-                Native.RestoreWithoutActivating(hWnd);
-
-            Native.BringToTopWithoutActivating(hWnd);
-        }
-
         var record = _ledger?.Of(hWnd);
         var capture = Math.Max(480, (int)(PreviewPanel.Width * 1.6));
         var generation = _previewGeneration;
 
+        if (onCurrent)
+        {
+            // Real focus, for real. A window an app has stopped drawing (Obsidian and Chrome
+            // do this once covered for a while) does not start again when merely raised or
+            // restored without activation; measured 2026-09-09, it starts a second or two
+            // after it is actually activated. So F4 gives it the foreground, waits, takes the
+            // picture, and takes the foreground back. The palette stays open through it
+            // because Deactivated is ignored while peeking.
+            _peeking = true;
+
+            if (minimized)
+                Native.RestoreWithoutActivating(hWnd);
+
+            Native.SetForegroundWindow(hWnd);
+
+            var palette = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+
+            Task.Run(() =>
+            {
+                Thread.Sleep(1500);
+                var image = CaptureWithRetries(hWnd, capture, attempts: 5);
+
+                if (image is not null && record is not null && PictureStore.Capture(hWnd, record))
+                    _ledger?.MarkDirty();
+
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    var back = Native.ForceForeground(palette);
+                    Activate();
+                    Query.Focus();
+                    Keyboard.Focus(Query);
+                    _peeking = false;
+
+                    Log.Info($"F4 peek of 0x{hWnd:X}: picture={(image is not null)} foreground back={back}");
+
+                    var picture = image is not null
+                        ? new Picture(image, "Live  ·  fetched just now")
+                        : new Picture(null, "Still no picture: the app did not draw even with focus.");
+
+                    _previews[hWnd] = picture;
+
+                    if (Items.SelectedItem is Row r && r.WindowHandle == hWnd)
+                        ShowPicture(picture, _previewGeneration);
+                });
+            });
+
+            return;
+        }
+
         Task.Run(() =>
         {
-            // On this desktop the window stays up behind the palette, which is the point of
-            // the key. On another desktop nothing is visible, so it is put back afterwards.
+            // On another desktop nothing is visible, so restore, photograph, put back.
             var picture = FetchPicture(hWnd, capture, record, restoreMinimized: !onCurrent);
 
             _ = Dispatcher.BeginInvoke(() =>

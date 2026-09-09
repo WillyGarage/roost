@@ -326,6 +326,23 @@ try {
         Check "scratch one is gone and scratch two is not" ($one.HasExited -and -not $two.HasExited)
     }
 
+    # -------------------------------------------------------------------------
+    # 5b. F4 gives the window focus for a moment and the palette comes back
+    # -------------------------------------------------------------------------
+    Write-Host ""; Write-Host "======== 5b. F4 show it ========"
+
+    Clear-Box 20
+    Send-Text 'ROOSTSCRATCHTWO'; Start-Sleep -Milliseconds 700
+    if (Queue-Is @('ROOSTSCRATCHTWO')) {
+        $logMark = (Get-Content $log).Count
+        Send-Key $F4; Start-Sleep -Seconds 5
+        $peek = @((Get-Content $log | Select-Object -Skip $logMark) | Where-Object { $_ -match 'F4 peek' })
+        Check "F4 logged a peek with the foreground back" (($peek.Count -eq 1) -and ($peek[0] -like '*foreground back=True*')) ("log: " + ($peek -join ' | '))
+        Check "palette is still open and in front after F4" ((Get-Palette) -ne [IntPtr]::Zero -and [Sort.K]::GetForegroundWindow() -eq (Get-Palette))
+    } else {
+        Check "queue narrowed to scratch two for F4" $false (Palette-State)
+    }
+
     Send-Key $ESC; Start-Sleep -Milliseconds 400
     Send-Key $ESC; Start-Sleep -Milliseconds 600
     Check "Esc twice closes the palette" ((Get-Palette) -eq [IntPtr]::Zero)
