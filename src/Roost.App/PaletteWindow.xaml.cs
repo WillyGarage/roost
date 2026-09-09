@@ -183,7 +183,20 @@ public partial class PaletteWindow : Window
     private sealed class MosaicCell : INotifyPropertyChanged
     {
         public IntPtr Handle { get; init; }
-        public ImageSource? Image { get; init; }
+
+        private ImageSource? _image;
+
+        /// <summary>Filled in as the capture lands; the app icon stands in until then.</summary>
+        public ImageSource? Image
+        {
+            get => _image;
+            set
+            {
+                _image = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Image)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconVisibility)));
+            }
+        }
         public ImageSource? Icon { get; init; }
         public string Title { get; init; } = "";
         public double CellHeight { get; init; }
@@ -238,6 +251,13 @@ public partial class PaletteWindow : Window
 
     /// <summary>Windows waiting for a destination in the SortChooseTarget stage.</summary>
     private List<IntPtr> _pending = [];
+
+    /// <summary>
+    /// The desktop sort mode is working on: the one highlighted when F3 was pressed, else the
+    /// one you are standing on. Sorting a desktop you are not on works the same way; its
+    /// windows are cloaked rather than hidden, so their pictures still come.
+    /// </summary>
+    private Guid? _sortDesktop;
 
     /// <summary>
     /// Sort mode: what the search box says right now, resolved to a desktop. Typing in the
@@ -1135,52 +1155,26 @@ public partial class PaletteWindow : Window
         var minimized = Native.IsIconic(hWnd);
         var process = row.Face?.ProcessName ?? "";
         var fetchTabs = !haveTabs && _tabsInFlight.Add(hWnd);
+        var onCurrent = (_windowDesktops.TryGetValue(hWnd, out var d) ? d : _desktops.GetWindowDesktopId(hWnd)) == _currentDesktop;
 
-        // Leave whatever is on screen alone until the new capture lands. Blanking first
-        // makes arrowing down the list flicker through empty boxes.
+        // Two passes. The first is whatever can be had at once: a live frame, the stored
+        // picture, or nothing, shown immediately so the panel never waits. The second only
+        // runs when the first was weak (no picture, or a frame with a blank page) and does the
+        // slow things: restore a minimized window without activating it; raise a covered one
+        // on this desktop for a moment so an app that stopped painting (Obsidian behind other
+        // windows) paints again; wait for a sleeping Chrome tab to reload. Whatever it gets
+        // replaces the first pass on screen.
         Task.Run(() =>
         {
             var picture = TakePicture(hWnd, capture, record, minimized);
             var tabs = fetchTabs ? WindowTabs.Read(hWnd, process) : null;
-
-            // A minimized window may have neither a picture to give nor, for Chrome, a tab
-            // strip to read: Chromium does not build the strip's accessibility tree for a
-            // window that is not showing. One restore without activation fixes both. It is
-            // invisible for a window on another desktop (cloaked throughout) and a half-second
-            // appearance behind the palette on this one. Bill asked for the picture to be
-            // fetched rather than a blank box; the tabs ride along on the same restore.
-            var needRestore = minimized && Native.IsWindow(hWnd)
-                              && (picture.Image is null
-                                  || (fetchTabs && tabs is not { Count: > 0 } && WindowTabs.NeedsWindowShowing(process)));
-
-            if (needRestore)
-            {
-                WhileRestored(hWnd, putBack: true, () =>
-                {
-                    if (picture.Image is null && CaptureWithRetries(hWnd, capture) is { } image)
-                    {
-                        picture = new Picture(image, "Live  ·  fetched just now");
-
-                        if (record is not null)
-                        {
-                            PictureStore.Capture(hWnd, record);
-                            _ledger?.MarkDirty();
-                        }
-                    }
-
-                    if (fetchTabs && tabs is not { Count: > 0 })
-                        tabs = WindowTabs.Read(hWnd, process);
-                });
-
-                Log.Info($"fetched for 0x{hWnd:X}: picture={picture.Image is not null} tabs={tabs?.Count ?? 0}");
-            }
 
             Dispatcher.BeginInvoke(() =>
             {
                 _previews[hWnd] = picture;
                 ShowPicture(picture, generation);
 
-                if (fetchTabs)
+                if (fetchTabs && tabs is { Count: > 0 })
                 {
                     _tabsInFlight.Remove(hWnd);
                     _tabs[hWnd] = tabs;
@@ -1188,13 +1182,88 @@ public partial class PaletteWindow : Window
                     RenderTabs(tabs, generation);
                 }
             });
+
+            var weak = picture.Image is null || WindowPreview.HasBlankBody(picture.Image);
+            var tabsWanted = fetchTabs && tabs is not { Count: > 0 };
+
+            if ((weak || tabsWanted) && Native.IsWindow(hWnd))
+            {
+                ImageSource? better = null;
+
+                if (minimized)
+                {
+                    if (weak || WindowTabs.NeedsWindowShowing(process))
+                        WhileRestored(hWnd, putBack: true, () =>
+                        {
+                            if (weak)
+                                better = CaptureWithRetries(hWnd, capture);
+
+                            if (tabsWanted)
+                                tabs = WindowTabs.Read(hWnd, process);
+                        });
+                }
+                else if (weak && onCurrent)
+                {
+                    // Covered on this desktop. Raised behind the palette it is visible again,
+                    // paints, and goes back where it was in the Z order.
+                    var above = Native.GetWindowAbove(hWnd);
+                    Native.BringToTopWithoutActivating(hWnd);
+                    Thread.Sleep(250);
+                    better = CaptureWithRetries(hWnd, capture, attempts: 3);
+                    Native.PlaceBelowWithoutActivating(hWnd, above);
+                }
+                else if (weak)
+                {
+                    // Covered on another desktop: it will not paint while cloaked. One more
+                    // look in case the first frame was simply early.
+                    better = CaptureWithRetries(hWnd, capture, attempts: 2);
+                }
+
+                var improved = better is not null && !WindowPreview.HasBlankBody(better)
+                               && (picture.Image is null || WindowPreview.HasBlankBody(picture.Image));
+
+                if (improved)
+                {
+                    picture = new Picture(better, "Live  ·  fetched just now");
+
+                    if (record is not null && PictureStore.Capture(hWnd, record))
+                        _ledger?.MarkDirty();
+                }
+
+                Log.Info($"second look at 0x{hWnd:X}: picture={(improved ? "improved" : "unchanged")} tabs={tabs?.Count ?? 0}");
+
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (improved)
+                    {
+                        _previews[hWnd] = picture;
+                        ShowPicture(picture, generation);
+                    }
+
+                    if (tabsWanted)
+                    {
+                        _tabsInFlight.Remove(hWnd);
+                        _tabs[hWnd] = tabs;
+                        RefreshDetail(hWnd);
+                        RenderTabs(tabs, generation);
+                    }
+                });
+            }
+            else if (fetchTabs && tabs is not { Count: > 0 })
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _tabsInFlight.Remove(hWnd);
+                    _tabs[hWnd] = tabs;
+                });
+            }
         });
     }
 
     /// <summary>
-    /// Sort mode: the highlighted window's tabs under the grid, and its tile picture if the
-    /// grid pass could not get one (minimized, never seen open). Both may need the window
-    /// restored without activation for a moment; that happens once, on a worker.
+    /// Grid mode (SortShowGrid): the highlighted window's tabs under the grid, and its tile
+    /// picture if the grid pass could not get one. Both may need the window restored without
+    /// activation for a moment; that happens once, on a worker.
     /// </summary>
     private void UpdateGridTabs(Row? row, int generation)
     {
@@ -1205,15 +1274,15 @@ public partial class PaletteWindow : Window
         }
 
         var hWnd = row.WindowHandle;
-        var browser = _config.ShowBrowserTabs && row.Face is { } face && WindowTabs.Supports(face.ProcessName);
+        var supported = _config.ShowBrowserTabs && row.Face is { } face && WindowTabs.Supports(face.ProcessName);
         var tabsKnown = _tabs.TryGetValue(hWnd, out var known) && known is { Count: > 0 };
 
-        if (browser && tabsKnown)
+        if (supported && tabsKnown)
             RenderTabs(known, generation);
         else
             GridTabs.Visibility = Visibility.Collapsed;
 
-        var wantTabs = browser && !tabsKnown && !_tabsInFlight.Contains(hWnd);
+        var wantTabs = supported && !tabsKnown && !_tabsInFlight.Contains(hWnd);
         var wantPicture = row.Tile is null && _tiles.ContainsKey(hWnd) && Native.IsIconic(hWnd);
 
         if (!wantTabs && !wantPicture)
@@ -1239,11 +1308,8 @@ public partial class PaletteWindow : Window
                     if (wantPicture && CaptureWithRetries(hWnd, width) is { } got)
                     {
                         image = got;
-                        if (record is not null)
-                        {
-                            PictureStore.Capture(hWnd, record);
+                        if (record is not null && PictureStore.Capture(hWnd, record))
                             _ledger?.MarkDirty();
-                        }
                     }
 
                     if (wantTabs && tabs is not { Count: > 0 })
@@ -1325,11 +1391,11 @@ public partial class PaletteWindow : Window
     /// sleep needs a couple of seconds to reload: the frame comes first and the page follows.
     /// Ask a few times, and take a frame with a blank body only when nothing better arrived.
     /// </summary>
-    private static ImageSource? CaptureWithRetries(IntPtr hWnd, int width)
+    private static ImageSource? CaptureWithRetries(IntPtr hWnd, int width, int attempts = 6)
     {
         ImageSource? frameOnly = null;
 
-        for (var attempt = 0; attempt < 6; attempt++)
+        for (var attempt = 0; attempt < attempts; attempt++)
         {
             if (WindowPreview.Capture(hWnd, width) is { } image)
             {
@@ -1421,21 +1487,53 @@ public partial class PaletteWindow : Window
     }
 
     /// <summary>Reads a browser's tabs off the UI thread, once, and calls back on it.</summary>
-    private void FetchTabs(IntPtr hWnd, WindowFaces.Face face, Action<IReadOnlyList<BrowserTabs.Tab>?>? then = null)
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(IntPtr Handle, WindowFaces.Face Face)> _tabQueue = new();
+    private bool _tabWorkerRunning;
+
+    /// <summary>
+    /// Queues a window for its tab count. One worker drains the queue in the order rows were
+    /// listed, so the top of the list fills in first and each row updates as its answer lands.
+    /// Forty windows asked at once used to contend for the browser and all arrive together at
+    /// the end; one at a time, the first is on screen in under a second.
+    /// </summary>
+    private void FetchTabs(IntPtr hWnd, WindowFaces.Face face)
     {
         if (_tabs.ContainsKey(hWnd) || !_tabsInFlight.Add(hWnd))
             return;
 
+        _tabQueue.Enqueue((hWnd, face));
+        StartTabWorker();
+    }
+
+    private void StartTabWorker()
+    {
+        if (_tabWorkerRunning || _tabQueue.IsEmpty)
+            return;
+
+        _tabWorkerRunning = true;
+
         Task.Run(() =>
         {
-            var tabs = WindowTabs.Read(hWnd, face.ProcessName);
+            while (!_closing && _tabQueue.TryDequeue(out var job))
+            {
+                var tabs = WindowTabs.Read(job.Handle, job.Face.ProcessName);
 
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _tabsInFlight.Remove(job.Handle);
+                    _tabs[job.Handle] = tabs;
+                    RefreshDetail(job.Handle);
+
+                    if (Items.SelectedItem is Row r && r.WindowHandle == job.Handle && tabs is { Count: > 0 })
+                        RenderTabs(tabs, _previewGeneration);
+                });
+            }
+
+            // Anything queued between the last dequeue and here gets a fresh worker.
             Dispatcher.BeginInvoke(() =>
             {
-                _tabsInFlight.Remove(hWnd);
-                _tabs[hWnd] = tabs;
-                RefreshDetail(hWnd);
-                then?.Invoke(tabs);
+                _tabWorkerRunning = false;
+                StartTabWorker();
             });
         });
     }
@@ -1539,39 +1637,49 @@ public partial class PaletteWindow : Window
         var cellHeight = Math.Round(cellWidth * 0.62);
         var captureWidth = (int)(cellWidth * 1.6);
 
-        // Identity and titles are read here, on the UI thread, where the caches live.
+        // Identity and titles are read here, on the UI thread, where the caches live. The cells
+        // go on screen at once with the app's icon standing in, and the pictures land one by
+        // one from the top: a mosaic that appears all at once appears late.
         var jobs = handles.Select(h =>
         {
             var face = _faces.Of(h);
             var title = _windowTitles.TryGetValue(h, out var t)
                 ? t
                 : _windowTitles[h] = WindowFaces.CleanTitle(Native.GetWindowTitle(h), face);
-            return (Handle: h, Face: face, Title: title, Record: _ledger?.Of(h), Minimized: Native.IsIconic(h));
+            var cell = new MosaicCell { Handle = h, Icon = face.Icon, Title = title, CellHeight = cellHeight };
+            return (Cell: cell, Record: _ledger?.Of(h), Minimized: Native.IsIconic(h));
         }).ToList();
+
+        var cells = jobs.Select(j => j.Cell).ToList();
+        _mosaics[desktopId] = cells;
+        RenderMosaic(desktopId, cells, generation);
+
+        var elsewhere = desktopId != _currentDesktop;
 
         Task.Run(() =>
         {
-            var cells = new List<MosaicCell>();
-
             foreach (var job in jobs)
             {
-                var image = TakePicture(job.Handle, captureWidth, job.Record, job.Minimized).Image;
+                if (_closing)
+                    break;
 
-                cells.Add(new MosaicCell
+                var image = TakePicture(job.Cell.Handle, captureWidth, job.Record, job.Minimized).Image;
+
+                // Minimized, never photographed, and on another desktop: restoring it there is
+                // invisible, so fetch one. On this desktop the same would flash eight windows.
+                if (image is null && job.Minimized && elsewhere && Native.IsWindow(job.Cell.Handle))
                 {
-                    Handle = job.Handle,
-                    Image = image,
-                    Icon = job.Face.Icon,
-                    Title = job.Title,
-                    CellHeight = cellHeight
-                });
-            }
+                    WhileRestored(job.Cell.Handle, putBack: true, () =>
+                    {
+                        image = CaptureWithRetries(job.Cell.Handle, captureWidth, attempts: 3);
+                        if (image is not null && job.Record is not null && PictureStore.Capture(job.Cell.Handle, job.Record))
+                            _ledger?.MarkDirty();
+                    });
+                }
 
-            Dispatcher.BeginInvoke(() =>
-            {
-                _mosaics[desktopId] = cells;
-                RenderMosaic(desktopId, cells, generation);
-            });
+                if (image is not null)
+                    Dispatcher.BeginInvoke(() => job.Cell.Image = image);
+            }
         });
     }
 
@@ -1927,6 +2035,7 @@ public partial class PaletteWindow : Window
 
             case Key.F3:
                 e.Handled = true;
+                _sortDesktop = desktop?.DesktopId ?? _currentDesktop;
                 ShowSortStage();
                 break;
 
@@ -2448,6 +2557,7 @@ public partial class PaletteWindow : Window
     private void ShowSortStage(bool preserveQuery = false, IntPtr select = default)
     {
         _stage = Stage.Sort;
+        _sortDesktop ??= _currentDesktop;
 
         Query.Visibility = Visibility.Visible;
         ApplyLayout();
@@ -2484,13 +2594,13 @@ public partial class PaletteWindow : Window
 
     private string SortHeader()
     {
-        if (_currentDesktop is not { } current)
+        if (_sortDesktop is not { } current)
             return "Sort this desktop";
 
         var remaining = CountOn(current);
         var total = remaining + _sent;
 
-        var text = $"Sort this desktop  ·  {remaining} of {total} window{(total == 1 ? "" : "s")} still on {NameOf(current)}";
+        var text = $"Sort {NameOf(current)}  ·  {remaining} of {total} window{(total == 1 ? "" : "s")} still there";
 
         if (_sent > 0)
             text += $"  ·  {_sent} sent";
@@ -2521,7 +2631,7 @@ public partial class PaletteWindow : Window
 
         var rows = new List<Row>();
 
-        if (_currentDesktop is { } current)
+        if (_sortDesktop is { } current)
         {
             var desktops = _desktops.List();
             var existing = desktops.Select(d => d.Id).ToHashSet();
@@ -2665,7 +2775,7 @@ public partial class PaletteWindow : Window
         }
 
         var best = _desktops.List()
-            .Where(d => d.Id != _currentDesktop)
+            .Where(d => d.Id != _sortDesktop)
             .Select(d => (d, score: FuzzyScore(d.DisplayName, query)))
             .Where(x => x.score >= 0)
             .OrderByDescending(x => x.score)
@@ -2903,7 +3013,7 @@ public partial class PaletteWindow : Window
         if (windows.Count == 0)
             return;
 
-        if (_currentDesktop is not { } current)
+        if (_sortDesktop is not { } current)
             return;
 
         var existing = _desktops.List().Select(d => d.Id).ToHashSet();
@@ -3063,7 +3173,7 @@ public partial class PaletteWindow : Window
 
         foreach (var d in _desktops.List())
         {
-            if (d.Id == _currentDesktop)
+            if (d.Id == _sortDesktop)
                 continue;
 
             if (query.Length > 0 && FuzzyScore(d.DisplayName, query) < 0)

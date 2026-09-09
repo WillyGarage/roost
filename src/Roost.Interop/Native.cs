@@ -78,6 +78,18 @@ public static class Native
     public static void BringToTopWithoutActivating(IntPtr hWnd) =>
         SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
+    private const uint GW_HWNDPREV = 3;
+
+    /// <summary>The window directly above this one in the Z order, or zero at the top.</summary>
+    public static IntPtr GetWindowAbove(IntPtr hWnd) => GetWindow(hWnd, GW_HWNDPREV);
+
+    /// <summary>
+    /// Puts a window back directly beneath <paramref name="above"/> in the Z order without
+    /// activating anything: the undo for <see cref="BringToTopWithoutActivating"/>.
+    /// </summary>
+    public static void PlaceBelowWithoutActivating(IntPtr hWnd, IntPtr above) =>
+        SetWindowPos(hWnd, above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 
