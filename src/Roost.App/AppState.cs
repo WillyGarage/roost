@@ -32,6 +32,12 @@ public sealed class AppState
     /// <summary>GUID to name, as last seen. Backup only; the registry is the source of truth.</summary>
     public Dictionary<string, string> KnownNames { get; set; } = [];
 
+    /// <summary>
+    /// The boot for which the after-restart notice has already been shown, so it is shown
+    /// once per restart and not on every Roost start.
+    /// </summary>
+    public DateTime? NoticedBoot { get; set; }
+
     private static string FilePath { get; } = Path.Combine(Config.Directory, "state.json");
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };

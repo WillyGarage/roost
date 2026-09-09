@@ -27,6 +27,19 @@ public partial class App : Application
     private PaletteWindow? _palette;
     private HelpWindow? _help;
 
+    // ---- remembering windows ----
+    //
+    // The record of where windows live and what they look like. Fed from three places: the
+    // palette (every list read), the foreground hook (the window you just left gets its
+    // picture taken while it is still drawn), and a slow sweep for windows never focused.
+
+    private WindowLedger? _ledger;
+    private IntPtr _foregroundHook;
+    private IntPtr _minimizeHook;
+    private Native.WinEventProc? _hookProc; // held so the GC cannot collect the callback
+    private IntPtr _lastForeground;
+    private DispatcherTimer? _sweep;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -65,6 +78,9 @@ public partial class App : Application
 
         _desktops = new DesktopService();
 
+        if (_config.RememberWindows)
+            StartRemembering();
+
         var status = _desktops.CanMoveWindows
             ? $"{_desktops.List().Count} desktops"
             : "moving windows unavailable";
@@ -83,6 +99,226 @@ public partial class App : Application
         RegisterHotkeys();
 
         Log.Info("startup complete");
+    }
+
+    // -----------------------------------------------------------------------
+    // remembering windows
+    // -----------------------------------------------------------------------
+
+    private void StartRemembering()
+    {
+        _ledger = WindowLedger.Load();
+        Log.Info($"window record loaded, {_ledger.Count} records, boot {WindowLedger.BootTime:u}" +
+                 (_ledger.HasHistoryFromEarlierBoot ? $", history from {_ledger.PreviousBoot:u}" : ""));
+
+        // Out-of-context hooks deliver on this thread's message loop. Both hooks share one
+        // callback; the event id says which fired.
+        _hookProc = OnWinEvent;
+        _foregroundHook = Native.SetWinEventHook(
+            Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero, _hookProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
+        _minimizeHook = Native.SetWinEventHook(
+            Native.EVENT_SYSTEM_MINIMIZESTART, Native.EVENT_SYSTEM_MINIMIZESTART,
+            IntPtr.Zero, _hookProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
+
+        _lastForeground = Native.GetForegroundWindow();
+
+        // The sweep catches windows that were never focused since Roost started, so the
+        // mosaic and the sort queue have pictures for them too. Slow on purpose.
+        _sweep = new DispatcherTimer { Interval = TimeSpan.FromMinutes(3) };
+        _sweep.Tick += (_, _) => Sweep();
+        _sweep.Start();
+
+        // Windows Update restarts do announce themselves; a crash does not, which is why
+        // the record is also saved on every sweep and every palette open.
+        SessionEnding += (_, _) => _ledger?.Flush();
+
+        ScheduleRestartNotice();
+    }
+
+    private void OnWinEvent(IntPtr hook, uint eventId, IntPtr hWnd, int objectId, int childId, uint thread, uint time)
+    {
+        if (objectId != Native.OBJID_WINDOW || hWnd == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (eventId == Native.EVENT_SYSTEM_FOREGROUND)
+            {
+                var previous = _lastForeground;
+                _lastForeground = hWnd;
+
+                // The window that just lost the foreground is fully drawn and about to be
+                // covered: the best moment there is to photograph it.
+                if (previous != IntPtr.Zero && previous != hWnd)
+                    Remember(previous, picture: true);
+
+                Remember(hWnd, picture: false);
+            }
+            else if (eventId == Native.EVENT_SYSTEM_MINIMIZESTART)
+            {
+                // Still drawn at this point; a moment later PrintWindow gets nothing.
+                Remember(hWnd, picture: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("window hook failed", ex);
+        }
+    }
+
+    /// <summary>
+    /// Updates one window's record and, if asked and due, takes its picture on a worker
+    /// thread. Ignores anything that is not a user window and anything of ours.
+    /// </summary>
+    private void Remember(IntPtr hWnd, bool picture)
+    {
+        if (_ledger is null || _desktops is null || !Native.IsUserWindow(hWnd))
+            return;
+
+        Native.GetWindowThreadProcessId(hWnd, out var owner);
+        if (owner == (uint)Environment.ProcessId)
+            return;
+
+        var faces = new WindowFaces();
+        var face = faces.Of(hWnd);
+        var title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
+        var record = _ledger.Touch(hWnd, _desktops.GetWindowDesktopId(hWnd), face, title);
+
+        if (!picture || Native.IsIconic(hWnd))
+            return;
+
+        if (record.Pictured is { } last && DateTime.UtcNow - last < PictureStore.MinInterval)
+            return;
+
+        Task.Run(() =>
+        {
+            if (PictureStore.Capture(hWnd, record))
+                _ledger.MarkDirty();
+        });
+    }
+
+    /// <summary>
+    /// Every few minutes: refresh every window's record, photograph a few that have no
+    /// picture yet or a stale one, and save. A handful per pass keeps the PrintWindow
+    /// traffic into other apps to a trickle.
+    /// </summary>
+    private void Sweep()
+    {
+        if (_ledger is null || _desktops is null)
+            return;
+
+        try
+        {
+            var faces = new WindowFaces();
+            var foreground = Native.GetForegroundWindow();
+            var stale = DateTime.UtcNow.AddHours(-4);
+            var due = new List<(IntPtr Handle, WindowRecord Record)>();
+
+            foreach (var hWnd in Native.GetUserWindows())
+            {
+                Native.GetWindowThreadProcessId(hWnd, out var owner);
+                if (owner == (uint)Environment.ProcessId)
+                    continue;
+
+                var face = faces.Of(hWnd);
+                var title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
+                var record = _ledger.Touch(hWnd, _desktops.GetWindowDesktopId(hWnd), face, title);
+
+                if (hWnd != foreground && !Native.IsIconic(hWnd) && (record.Pictured is null || record.Pictured < stale))
+                    due.Add((hWnd, record));
+            }
+
+            _ledger.Flush();
+
+            if (due.Count == 0)
+                return;
+
+            var batch = due.OrderBy(d => d.Record.Pictured ?? DateTime.MinValue).Take(6).ToList();
+
+            Task.Run(() =>
+            {
+                var taken = 0;
+                foreach (var (hWnd, record) in batch)
+                {
+                    if (PictureStore.Capture(hWnd, record))
+                        taken++;
+                }
+
+                if (taken > 0)
+                    _ledger.MarkDirty();
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error("window sweep failed", ex);
+        }
+    }
+
+    /// <summary>
+    /// After a restart, once the apps have had time to reopen, say how many windows on the
+    /// current desktop the record thinks belong elsewhere, with a click that opens sort mode.
+    /// Nothing is moved. Shown once per boot; Roost restarting later in the day stays quiet.
+    /// </summary>
+    private void ScheduleRestartNotice()
+    {
+        if (!_config.RestartNotice || _ledger is null || !_ledger.HasHistoryFromEarlierBoot)
+            return;
+
+        if (_state.NoticedBoot == WindowLedger.BootTime)
+            return;
+
+        // Roost starts at logon, so "now" is the moment the restart happened. Three minutes
+        // is enough for Chrome to restore eighty windows and Electron apps to come up.
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(3) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            ShowRestartNotice();
+        };
+        timer.Start();
+    }
+
+    private void ShowRestartNotice()
+    {
+        if (_ledger is null || _desktops is null || _tray is null || !_desktops.CanMoveWindows)
+            return;
+
+        try
+        {
+            _state.NoticedBoot = WindowLedger.BootTime;
+            _state.Save();
+
+            var current = _desktops.GetCurrentDesktopId(Native.GetForegroundWindow());
+            if (current is null)
+                return;
+
+            var desktops = _desktops.List();
+            var existing = desktops.Select(d => d.Id).ToHashSet();
+            var name = desktops.FirstOrDefault(d => d.Id == current)?.DisplayName ?? "this desktop";
+
+            Sweep(); // make sure every window on the pile has a record to match against
+
+            var pile = _desktops.GroupWindowsByDesktop().TryGetValue(current.Value, out var list) ? list : [];
+            var suggested = pile.Count(h => _ledger.Suggest(h, current.Value, existing, _ => "") is not null);
+
+            Log.Info($"restart notice: {pile.Count} windows on \"{name}\", {suggested} with a suggestion");
+
+            if (suggested == 0)
+                return;
+
+            var when = WindowLedger.BootTime.ToLocalTime().ToString("h:mm tt");
+
+            _tray.ShowNotice(
+                $"Restarted at {when}. {suggested} window{(suggested == 1 ? "" : "s")} on {name} probably " +
+                $"belong{(suggested == 1 ? "s" : "")} on other desktops. Click to sort them.",
+                () => Dispatcher.BeginInvoke(() =>
+                    OpenPalette(PaletteWindow.Mode.SwitchDesktop, Native.GetForegroundWindow(), startInSort: true)));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("restart notice failed", ex);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -208,7 +444,7 @@ public partial class App : Application
         return true;
     }
 
-    private void OpenPalette(PaletteWindow.Mode mode, IntPtr captured)
+    private void OpenPalette(PaletteWindow.Mode mode, IntPtr captured, bool startInSort = false)
     {
         // Pressing the hotkey again while the palette is up should dismiss it, not stack
         // a second one.
@@ -220,7 +456,8 @@ public partial class App : Application
         }
 
         _palette = new PaletteWindow(
-            _desktops!, _config, _state, mode, captured, message => _tray!.ShowError(message));
+            _desktops!, _config, _state, mode, captured, message => _tray!.ShowError(message),
+            _ledger, startInSort);
 
         _palette.Closed += (_, _) => _palette = null;
         _palette.ShowPalette();
@@ -334,6 +571,11 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         Log.Info("shutting down");
+
+        _sweep?.Stop();
+        if (_foregroundHook != IntPtr.Zero) Native.UnhookWinEvent(_foregroundHook);
+        if (_minimizeHook != IntPtr.Zero) Native.UnhookWinEvent(_minimizeHook);
+        _ledger?.Flush();
 
         _hotkeys?.Dispose();
         _tray?.Dispose();

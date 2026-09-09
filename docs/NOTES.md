@@ -476,6 +476,99 @@ Now `OnClosing` sets the flag, so every route is covered. Worth remembering gene
 this window, state that guards re-entry belongs in the WPF lifecycle override, not in the
 method that happens to start the close.
 
+## Chrome puts its own windows back after a restart; nothing else does, 2026-09-09
+
+Bill's report was that a Windows restart dumps every window on the first desktop. The
+evidence from the 2026-09-09 update restart (00:48, sign-in 06:34) was more specific: 118
+windows, 66 on Comm, and the other 52 already on the right desktops with Roost having logged
+exactly one move. Chrome's session files under `User Data\Default\Sessions` contain the
+virtual desktop GUIDs (upper-case ASCII), and the per-desktop Chrome window counts matched
+the palette's exactly (Med 3, Ground Model 4). Chromium stores a per-window "workspace" and
+replays it through the documented `IVirtualDesktopManager::MoveWindowToDesktop`, which is
+allowed for a process's own windows, at window creation. Two caveats from its own design
+doc: it only re-reads a window's desktop when the window regains focus, so a window Roost
+moved and nobody clicked into again comes back on its old desktop; and a window created
+before Explorer's desktop service is up (Roost itself saw `0x80040154` for five seconds
+after logon) falls back to the current desktop.
+
+Electron does not expose any of this, so Obsidian, Slack, WhatsApp, Terminal and Task
+Manager always land on the first desktop. That pile is what sort mode is for.
+
+Consequence for design, and Bill's explicit decision: **Roost never moves anything on its
+own after a restart.** Two systems with opinions about the same Chrome window would fight,
+visibly. The record makes suggestions; every move is an Enter.
+
+Desktop GUIDs, names and order persist across reboots (same GUIDs in the Aug 24 and Sep 9
+logs), so a record keyed by desktop GUID survives a restart.
+
+## A picture of a minimized window, 2026-09-09
+
+Windows has none to give. `PrintWindow` on an iconic window draws nothing; DWM thumbnails of
+one degrade to whatever DWM last had, and cannot be composited into this layered window
+anyway; Alt-Tab gets its thumbnails through undocumented DirectComposition entry points that
+hand back a visual, not a bitmap. So the only picture of a minimized window is one taken
+earlier. `WindowLedger` and `PictureStore` do exactly that: a `EVENT_SYSTEM_FOREGROUND` hook
+photographs the window that just lost the foreground (fully drawn, about to be covered), a
+`EVENT_SYSTEM_MINIMIZESTART` hook catches a minimize while the window is still drawn, and a
+three-minute sweep photographs a few windows that have no picture yet. Pictures are PNGs at
+960 px wide, one per record, in `%LOCALAPPDATA%\Roost\pictures`.
+
+The other route, verified the same day: `ShowWindow(SW_SHOWNOACTIVATE)` restores a minimized
+window without activating it, `PrintWindow` then works, and `ShowWindow(SW_SHOWMINNOACTIVE)`
+puts it back. On another desktop the window is cloaked throughout, so nothing is visible and
+neither the current desktop nor the foreground window changed (measured). On the current
+desktop the window appears behind the topmost palette, which is the F4 "show it" key:
+Bill's Win+Tab habit (open it, then move it) as one keystroke that keeps the typing focus.
+One thing to know: a Chrome window restored this way after a long minimize came back with
+its frame, tab strip and address bar drawn and the page body white, because Chrome had put
+the tab to sleep. The picture-on-leave record covers that case; F4 is the fallback.
+
+## Reading a browser's tabs through UI Automation, 2026-09-09
+
+`AutomationElement.FromHandle(hwnd).FindAll(Descendants, ControlType.TabItem)` returns
+Chrome's tab strip. Verified on 85 Chrome windows, 34 of them minimized: it answered for a
+window on the current desktop (385 ms, the first question wakes the accessibility tree), one
+on another desktop (33 ms) and a minimized one (42 ms). Three things to handle, all in
+`BrowserTabs.cs`:
+
+- the accessible name carries Chrome's hover card: `"Inbox - Memory usage - 30.0 MB"`;
+- a web page's own tab controls come back as TabItems too (Chrome's "What's New" page did),
+  so group by parent and drop any group with `Chrome_RenderWidgetHostHWND` among its
+  ancestors;
+- the front tab is `SelectionItemPattern.IsSelected`.
+
+Cost: the first query flips Chromium into accessibility mode for all its renderers; it turns
+that off again about 30 seconds after the last query (Chromium's auto-disable, shipped in
+M99). So tabs are only ever read for windows the palette is showing, never on a timer, and
+`ShowBrowserTabs` is the switch if Chrome ever feels slower with the palette up. Electron
+apps share `Chrome_WidgetWin_1` but have no tab strip, so the check is by process name.
+
+## Hotkey moved to Win+`, 2026-09-09
+
+Bill asked for two keys, both far left, like Win+A. Probed with `RegisterHotKey`: Win+A,
+Win+Q, Win+S, Win+Z, Win+W, Win+X, Win+Tab, Win+1, Win+F1 and Win+Space are all held by
+Windows and refused. Free: Win+`, Win+Esc, Win+' (the Dvorak key above A, which is Q on
+QWERTY and therefore layout-dependent), and the Caps Lock chords, which were not chosen
+because Caps Lock may still toggle. Shift+Win alone is not possible with `RegisterHotKey`;
+it would need the low-level keyboard hook this app deliberately does not install.
+Win+` is the same physical key on every layout. The parser already knew `Backtick`.
+
+## Sort mode: decisions that took a moment, 2026-09-09
+
+- **Space cannot be the mark key** outright: it is the search box's word separator. It marks
+  when the box is empty and types otherwise; `Ctrl+Space` always marks.
+- **Suggestions come from a scored record, never a rule.** Identity across a restart is
+  process name plus displayed title with the unread-count prefix stripped; two candidates on
+  different desktops are separated by window position and size, because Chrome and most apps
+  restore their bounds. The reasoning is printed on the row so a wrong guess is visible
+  before Enter.
+- **The grid shares the list's rows and selection.** A second `ListBox` bound to the same
+  `Row` objects minus the separator, selection mirrored both ways, up and down moving by
+  the column count. Pictures are taken sequentially on one worker, in list order, because
+  sixty `PrintWindow`s at once would stall every app on the desktop.
+- **`PrepareHeight` measures whichever list is visible.** With the grid showing, the list
+  panel's `ActualHeight` is zero and subtracting it would count the grid as chrome.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated
@@ -499,6 +592,10 @@ method that happens to start the close.
   alongside XButton1.
 - Explorer crashes and major Windows updates can scramble desktop order and
   occasionally drop names. Keep a GUID → name JSON sidecar so names can be restored.
+- **Searching browser tabs by title** is the natural next step once tab lists exist, but it
+  means asking every browser window for its tabs on every palette open, which keeps Chrome
+  in accessibility mode for as long as the palette is used. Not done until the cost of the
+  on-demand version has been lived with.
 - Capture the foreground HWND **before** showing the palette. The palette must take
   focus in order to receive typing.
 - **Entering the window search costs a few hundred milliseconds** on a machine with a lot

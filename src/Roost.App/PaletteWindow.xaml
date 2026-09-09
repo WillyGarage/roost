@@ -129,16 +129,26 @@
                            Foreground="{StaticResource DimBrush}"
                            TextTrimming="CharacterEllipsis"/>
 
-                <TextBox x:Name="Query"
-                         Grid.Row="1"
-                         Margin="10,4,10,6"
-                         Padding="8,7"
-                         FontSize="17"
-                         BorderThickness="0"
-                         Background="#FF17181A"
-                         Foreground="{StaticResource TextBrush}"
-                         CaretBrush="{StaticResource AccentBrush}"
-                         TextChanged="OnQueryChanged"/>
+                <!-- The hint sits behind the text box and shows what a bare Enter would do in
+                     sort mode: the suggested desktop's name, greyed. The box is transparent so
+                     the hint reads through; typing covers it, which is the right reading:
+                     typing means "not that". -->
+                <Grid Grid.Row="1" Margin="10,4,10,6" Background="#FF17181A">
+                    <TextBlock x:Name="QueryHint"
+                               Margin="8,7,8,0"
+                               FontSize="17"
+                               Foreground="#FF5F6470"
+                               IsHitTestVisible="False"
+                               Visibility="Collapsed"/>
+                    <TextBox x:Name="Query"
+                             Padding="8,7"
+                             FontSize="17"
+                             BorderThickness="0"
+                             Background="Transparent"
+                             Foreground="{StaticResource TextBrush}"
+                             CaretBrush="{StaticResource AccentBrush}"
+                             TextChanged="OnQueryChanged"/>
+                </Grid>
 
                 <!-- MaxHeight is set at runtime from the target monitor's working area, so
                      the whole desktop list is shown unless it genuinely will not fit. -->
@@ -164,16 +174,33 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
+
+                                <!-- Sort mode: a tick for a marked window, a hollow ring for an
+                                     unmarked one. The column is there for every row in sort mode
+                                     so ticking one does not shove the others sideways; outside
+                                     sort mode it collapses. -->
+                                <TextBlock x:Name="MarkGlyph"
+                                           Grid.Column="0"
+                                           Text="✓"
+                                           Width="14"
+                                           Margin="0,0,6,0"
+                                           FontSize="13"
+                                           TextAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed"
+                                           Foreground="{StaticResource AccentBrush}"/>
 
                                 <!-- Per-application colour band. Narrow and desaturated on
                                      purpose: it is there to be scanned down the left edge,
                                      not to compete with the title. -->
                                 <Border x:Name="AccentBar"
-                                        Grid.Column="0"
+                                        Grid.Column="1"
                                         Width="3"
                                         Margin="0,1,9,1"
                                         CornerRadius="2"
@@ -183,7 +210,7 @@
                                 <!-- Small on purpose. The title is what is being read; the
                                      icon only has to confirm which app the row belongs to. -->
                                 <Image x:Name="AppIcon"
-                                       Grid.Column="1"
+                                       Grid.Column="2"
                                        Width="13"
                                        Height="13"
                                        Margin="0,0,8,0"
@@ -191,7 +218,7 @@
                                        RenderOptions.BitmapScalingMode="HighQuality"
                                        Source="{Binding Icon}"/>
 
-                                <StackPanel Grid.Column="2">
+                                <StackPanel Grid.Column="3">
                                     <!-- Drawn as runs rather than plain text so every part
                                          of the title a query term matched is emphasised. -->
                                     <TextBlock x:Name="TitleText"
@@ -214,12 +241,38 @@
                                                local:Highlight.Segments="{Binding DetailSegments}"/>
                                 </StackPanel>
 
+                                <!-- Sort mode: where the window probably belongs and, in small
+                                     type, why. Blue for a plain record ("last seen there"),
+                                     italic for a guess, so a wrong suggestion is visible before
+                                     Enter rather than after. -->
+                                <StackPanel x:Name="SuggestionBlock"
+                                            Grid.Column="4"
+                                            Margin="12,0,0,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                    <TextBlock x:Name="SuggestionText"
+                                               Text="{Binding Suggestion}"
+                                               FontSize="13"
+                                               TextAlignment="Right"
+                                               MaxWidth="220"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{StaticResource AccentBrush}"/>
+                                    <TextBlock x:Name="SuggestionWhy"
+                                               Text="{Binding SuggestionWhy}"
+                                               FontSize="10"
+                                               Margin="0,1,0,0"
+                                               TextAlignment="Right"
+                                               MaxWidth="220"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{StaticResource DimBrush}"/>
+                                </StackPanel>
+
                                 <!-- Which desktop the row lives on. Rows on the desktop you
                                      are already standing on get a filled pill instead of
                                      plain text: same information, but "is this one here?" is
                                      answerable without reading anything. -->
                                 <Border x:Name="BadgePill"
-                                        Grid.Column="3"
+                                        Grid.Column="5"
                                         Margin="12,0,0,0"
                                         Padding="8,2"
                                         CornerRadius="9"
@@ -234,7 +287,7 @@
                                 </Border>
 
                                 <TextBlock x:Name="CountText"
-                                           Grid.Column="4"
+                                           Grid.Column="6"
                                            Text="{Binding Count}"
                                            Margin="10,0,0,0"
                                            MinWidth="32"
@@ -265,7 +318,93 @@
                                     <Setter TargetName="BadgeText" Property="Foreground" Value="#FFD9E7F7"/>
                                     <Setter TargetName="BadgeText" Property="FontWeight" Value="SemiBold"/>
                                 </DataTrigger>
+                                <DataTrigger Binding="{Binding ShowMark}" Value="True">
+                                    <Setter TargetName="MarkGlyph" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Marked}" Value="False">
+                                    <Setter TargetName="MarkGlyph" Property="Foreground" Value="#FF3D4147"/>
+                                    <Setter TargetName="MarkGlyph" Property="Text" Value="○"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding HasSuggestion}" Value="True">
+                                    <Setter TargetName="SuggestionBlock" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding SuggestionGuess}" Value="True">
+                                    <Setter TargetName="SuggestionText" Property="FontStyle" Value="Italic"/>
+                                    <Setter TargetName="SuggestionText" Property="Foreground" Value="#FF8FB4E0"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding SuggestionNone}" Value="True">
+                                    <Setter TargetName="SuggestionText" Property="Foreground" Value="{StaticResource DimBrush}"/>
+                                    <Setter TargetName="SuggestionText" Property="FontSize" Value="12"/>
+                                </DataTrigger>
                             </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- Sort mode's other face: the same rows as pictures, Win+Tab style, for seeing
+                     the whole pile at once and spotting the ones that go together. Tab flips
+                     between this and the list. It shares the list's row objects and follows its
+                     selection, so nothing is computed twice and the keys need no second set of
+                     handlers. -->
+                <ListBox x:Name="Tiles"
+                         Grid.Row="2"
+                         Margin="6,0,6,4"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Visibility="Collapsed"
+                         Foreground="{StaticResource TextBrush}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         SelectionChanged="OnTileSelectionChanged"
+                         PreviewMouseLeftButtonUp="OnItemClick">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem" BasedOn="{StaticResource RowStyle}">
+                            <Setter Property="Padding" Value="5"/>
+                            <Setter Property="Margin" Value="2"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Width="{Binding TileWidth}">
+                                <Grid>
+                                    <Border Background="#FF26272B" CornerRadius="3" Height="{Binding TileHeight}">
+                                        <Grid>
+                                            <Image Source="{Binding Tile}"
+                                                   Stretch="Uniform"
+                                                   StretchDirection="DownOnly"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <Image Source="{Binding Icon}"
+                                                   Width="22" Height="22"
+                                                   Visibility="{Binding TileIconVisibility}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border Width="18" Height="18" CornerRadius="9"
+                                            Margin="0,6,6,0"
+                                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                                            Background="{StaticResource AccentBrush}"
+                                            Visibility="{Binding MarkVisibility}">
+                                        <TextBlock Text="✓" FontSize="11" Foreground="White"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                </Grid>
+                                <TextBlock Text="{Binding Display}"
+                                           FontSize="11" Margin="0,5,0,0"
+                                           ToolTip="{Binding Display}"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Detail}"
+                                           FontSize="10" Opacity="0.85"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{Binding Accent, TargetNullValue={StaticResource DimBrush}}"/>
+                                <TextBlock Text="{Binding Suggestion}"
+                                           FontSize="10" Margin="0,2,0,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{StaticResource AccentBrush}"/>
+                            </StackPanel>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
@@ -297,20 +436,110 @@
                 VerticalAlignment="Top"
                 Opacity="0"
                 Style="{StaticResource BoxStyle}">
-            <Grid MinHeight="92">
-                <TextBlock x:Name="PreviewEmpty"
-                           Text="No preview available"
+            <!-- Three things can be in here, one at a time: a picture of the highlighted
+                 window (with its tabs beneath, for a browser); a mosaic of the windows on the
+                 highlighted desktop; or a line saying why there is nothing to show. All stacked
+                 and collapsed individually, so the panel is only ever as tall as its content. -->
+            <StackPanel>
+                <Grid MinHeight="92">
+                    <TextBlock x:Name="PreviewEmpty"
+                               Text="No preview available"
+                               FontSize="11"
+                               Margin="24,12"
+                               TextWrapping="Wrap"
+                               TextAlignment="Center"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Foreground="{StaticResource DimBrush}"/>
+                    <Image x:Name="PreviewImage"
+                           Margin="12"
+                           Stretch="Uniform"
+                           StretchDirection="DownOnly"
+                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <!-- Small pictures of what is on a desktop: a peek without going there. -->
+                    <ItemsControl x:Name="Mosaic"
+                                  Margin="12,12,12,4"
+                                  Visibility="Collapsed">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="2"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="4">
+                                    <Border Background="#FF26272B"
+                                            CornerRadius="3"
+                                            Height="{Binding CellHeight}">
+                                        <Grid>
+                                            <Image Source="{Binding Image}"
+                                                   Stretch="Uniform"
+                                                   StretchDirection="DownOnly"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <Image Source="{Binding Icon}"
+                                                   Width="22"
+                                                   Height="22"
+                                                   Visibility="{Binding IconVisibility}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock Text="{Binding Title}"
+                                               FontSize="11"
+                                               Margin="0,4,0,0"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{StaticResource DimBrush}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+                <!-- Says what the picture is: live, from earlier, or which desktop the mosaic
+                     shows. Collapsed when there is nothing to qualify. -->
+                <TextBlock x:Name="PreviewCaption"
                            FontSize="11"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
+                           Margin="12,0,12,10"
+                           TextAlignment="Center"
+                           TextTrimming="CharacterEllipsis"
+                           Visibility="Collapsed"
                            Foreground="{StaticResource DimBrush}"/>
-
-                <Image x:Name="PreviewImage"
-                       Margin="12"
-                       Stretch="Uniform"
-                       StretchDirection="DownOnly"
-                       RenderOptions.BitmapScalingMode="HighQuality"/>
-            </Grid>
+                <!-- A browser window's tabs, read from the browser itself. The one in front
+                     is bold, since it is the one the picture above shows. -->
+                <Border x:Name="TabsPanel"
+                        Margin="12,0,12,10"
+                        Padding="0,8,0,0"
+                        BorderThickness="0,1,0,0"
+                        BorderBrush="{StaticResource EdgeBrush}"
+                        Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="TabsHeader"
+                                   FontSize="11"
+                                   Margin="0,0,0,6"
+                                   Foreground="{StaticResource DimBrush}"/>
+                        <ItemsControl x:Name="Tabs">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,0,0,4" LastChildFill="True">
+                                        <Ellipse Width="6" Height="6" Margin="1,0,9,0"
+                                                 VerticalAlignment="Center"
+                                                 Fill="{Binding Dot}"/>
+                                        <TextBlock DockPanel.Dock="Right"
+                                                   Text="{Binding Tag}"
+                                                   FontSize="10"
+                                                   Margin="8,0,0,0"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource DimBrush}"/>
+                                        <TextBlock Text="{Binding Title}"
+                                                   FontSize="12"
+                                                   FontWeight="{Binding Weight}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Foreground="{Binding Colour}"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

@@ -46,6 +46,63 @@ public static class Native
     }
 
     [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int command);
+
+    private const int SW_SHOWNOACTIVATE = 4;
+    private const int SW_SHOWMINNOACTIVE = 7;
+
+    /// <summary>
+    /// Restores a minimized window WITHOUT giving it the foreground. Synchronous, so the
+    /// window has its real size and content by the time this returns, which is what a
+    /// PrintWindow straight afterwards needs.
+    ///
+    /// The point of not activating: activating a window on another virtual desktop makes
+    /// Windows switch to that desktop, and activating one on this desktop would pull focus
+    /// off the palette. Neither happens with SW_SHOWNOACTIVATE. Verified 2026-09-09: a
+    /// minimized Chrome window on another desktop was restored, captured and re-minimized
+    /// with the current desktop and the foreground window both unchanged, and nothing
+    /// visible on screen because the window was cloaked the whole time.
+    /// </summary>
+    public static void RestoreWithoutActivating(IntPtr hWnd) => ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+
+    /// <summary>
+    /// Minimizes without activating whatever is next in the Z order. SW_MINIMIZE would
+    /// activate the next window, which on another desktop means switching to it.
+    /// </summary>
+    public static void MinimizeWithoutActivating(IntPtr hWnd) => ShowWindow(hWnd, SW_SHOWMINNOACTIVE);
+
+    /// <summary>
+    /// Raises a window to the top of the normal Z order without activating it, so it appears
+    /// directly beneath any topmost window (the palette) while focus stays where it was.
+    /// </summary>
+    public static void BringToTopWithoutActivating(IntPtr hWnd) =>
+        SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    // ---- WinEvent hooks ---------------------------------------------------
+    //
+    // Used to notice when the foreground window changes, so the window that was just left
+    // can have its picture taken while it is still fully drawn. Out-of-context hooks run
+    // the callback on the hooking thread's message loop, so no injection into other
+    // processes and no threading surprises: the WPF UI thread pumps messages.
+
+    public delegate void WinEventProc(
+        IntPtr hook, uint eventId, IntPtr hWnd, int objectId, int childId, uint thread, uint time);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(
+        uint eventMin, uint eventMax, IntPtr module, WinEventProc callback,
+        uint processId, uint threadId, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWinEvent(IntPtr hook);
+
+    public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+    public const int OBJID_WINDOW = 0;
+
+    [DllImport("user32.dll")]
     public static extern IntPtr GetShellWindow();
 
     [StructLayout(LayoutKind.Sequential)]
@@ -94,6 +151,7 @@ public static class Native
         IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
     public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
 

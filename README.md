@@ -115,15 +115,17 @@ assumed, not verified. It costs nothing either way.
 
 ## Usage
 
-**`Win+Ctrl+H`** is the only hotkey you need, and the only one bound by default. It opens
-the palette, and every desktop operation is reachable from there, including just switching
-with no move (`Enter`). `SwitchDesktopHotkey` can optionally be set to open the same palette
-without the move-related keys, since there is no captured window to move in that case; it's
-a leaner view, not a different action.
+**Win + `** (the key above Tab) is the only hotkey you need, and the only one bound by
+default. It opens the palette, and every desktop operation is reachable from there, including
+just switching with no move (`Enter`). `SwitchDesktopHotkey` can optionally be set to open the
+same palette without the move-related keys, since there is no captured window to move in that
+case; it's a leaner view, not a different action.
 
-Letter chosen for a **Dvorak** layout: `H` is the right hand's index finger on the home row.
-Virtual-key codes follow the active layout, so this moves to the left hand if the layout
-changes to QWERTY.
+Two keys, both under the left hand, and the backtick key sits in the same place on every
+keyboard layout. It was chosen after probing the alternatives: Windows keeps Win+A, Win+Q,
+Win+S, Win+Z and Win+Tab for itself and refuses to hand them over. Letter chords follow the
+active layout (the earlier default, Win+Ctrl+H, was picked for a Dvorak right hand and still
+works if set in the config).
 
 The desktop you are currently on is named in its own panel above the list, in a size meant
 to be glanced at rather than read. With two dozen desktops that is the question asked most
@@ -145,6 +147,8 @@ Every key is printed along the bottom of the palette, so nothing has to be looke
 | `F2` | Rename the selected desktop. The search box becomes the edit field, pre-filled |
 | `Ctrl+↑` `Ctrl+↓` | Move the desktop one position earlier or later, updating live |
 | `Delete` | Delete the selected desktop, after asking where its windows should go |
+| `F3` | Sort this desktop: walk the windows on the desktop you are on and send each where it belongs |
+| `F4` | Show it: bring the highlighted window up behind the palette, and take its picture |
 | `Esc` | Back one step, or cancel from the list and hand focus back |
 
 Deleting never closes windows. It asks which desktop they should move to, defaulting to the
@@ -202,14 +206,76 @@ config turns it off entirely.
 
 Window search covers the titled top-level windows Windows exposes in its Alt-Tab-style
 window list, including minimized windows and windows on other virtual desktops. For a web
-browser this means the active tab title in each browser window; inactive tabs are not
-separate Windows windows and require browser-specific integration.
+browser the title is the active tab's; the other tabs are listed under the picture instead
+(see below).
+
+Highlight a desktop row and the same panel shows a mosaic of up to six of the windows on it,
+so "what is on Med?" is answered without going there. The same mosaic appears while choosing
+where a deleted desktop's windows should go.
+
+### Sorting a pile of windows
+
+`F3` from the palette turns the list into a queue of the windows on the desktop you are
+standing on. That is the desktop everything lands on after a Windows restart, and it is the
+job this mode exists for. Each window shows where Roost thinks it belongs and why, in small
+type next to it:
+
+- **blue**, e.g. `→ Med · last seen there` or `was there before the restart`: Roost's own
+  record has seen this exact window (same app, same title) on that desktop and nowhere else;
+- **italic with a question mark**, e.g. `→ Angles UX? · or Comm · 6 looked like this`: it has
+  lived in more than one place, and the one shown is where a window of that size and position
+  sat before;
+- **grey `stays here`**: it has only ever lived on this desktop.
+
+`Enter` sends the highlighted window to its suggestion and the next one lights up, so a pile of
+sixty is a run of Enters with a glance at each. A window with no suggestion asks where, with the
+usual filterable list and a create row. `Ctrl+Enter` asks even when there is a suggestion.
+`↓` leaves a window where it is. `Ctrl+Space` marks a window (a bare Space does too when the
+search box is empty), `Ctrl+A` marks everything shown, and `Enter` then sends the marked set in
+one go, asking once for a destination unless they all share a suggestion. Typing filters the
+queue, so `obsidian`, `Ctrl+A`, `Enter`, `obs`, `Enter` sends every Obsidian window to the
+Obsidian desktop. `Tab` flips the queue into a grid of pictures, Win+Tab style, for seeing the
+whole pile at once. The palette stays open throughout and counts what has been sent in the
+header.
+
+Nothing is ever moved without a keystroke. Roost never sorts on its own, because Chrome puts
+its own windows back on their desktops after a restart and two systems disagreeing about the
+same window would be worse than one pile.
+
+### Pictures of minimized windows
+
+Windows has no picture of a minimized window and will not give one to anyone: Task View gets
+its thumbnails through private interfaces. So Roost takes its own. Every window is photographed
+when you leave it (switch away, minimize it), plus a slow background pass for windows never
+focused, and that picture is what the palette shows once the window is minimized, captioned
+with how old it is. A window Roost has never seen open says so, and `F4` brings it up behind
+the palette and takes the picture then, without taking the typing focus. For a minimized window
+on another desktop `F4` does this invisibly. Pictures live in `%LOCALAPPDATA%\Roost\pictures`,
+the record of where windows were in `%APPDATA%\Roost\windows.json`; `RememberWindows` in the
+config turns both off.
+
+### Browser tabs
+
+A Chrome or Edge window's title and picture only show the tab in front. Roost asks the browser
+for the rest through Windows' UI Automation interface and lists them under the picture, the
+front one in bold, with the tab count on the row. That works for windows on other desktops and
+for minimized ones. The asking switches the browser into its accessibility mode until about
+30 seconds after the asking stops, so Roost only asks about windows it is showing. If the
+browser ever feels slower while the palette is open, `ShowBrowserTabs` in the config is the
+switch.
+
+### After a restart
+
+A few minutes after you sign in following a restart, once the apps have reopened, a tray notice
+says how many windows on the current desktop probably belong on other desktops, and clicking it
+opens sort mode with those at the top. It is a notice, not an action: see above. `RestartNotice`
+turns it off.
 
 Right-click the tray icon for the hotkey list, the config file, and the log folder.
 
 Defaults live in `%APPDATA%\Roost\config.json` and are re-read by "Reload config" in the
-tray menu. `Win+Ctrl+M` from the original brief is **not** used because Windows reserves
-it for Magnifier settings; run `scripts\probe-hotkeys.ps1` before choosing replacements.
+tray menu. Run `scripts\probe-hotkeys.ps1` before choosing a different hotkey: Windows holds
+more chords than it admits to (`Win+Ctrl+M` is Magnifier settings, `Win+A` is Quick Settings).
 
 There is also a "send the active window to the last desktop you created" action. It is
 implemented but left unbound, because typing two or three characters into the palette
@@ -288,9 +354,15 @@ Working end to end on Windows 11 25H2 (26200.8875), verified by the test scripts
 - rename, reorder and delete desktops from the palette
 - window counts per desktop
 - find a window by title or application across every desktop, with a live preview of it
+- sort a desktop's windows onto other desktops in a run of Enters, with suggestions from a
+  record of where each window was last seen, marking for batch moves, and a picture grid
+- pictures of minimized windows, taken while they were still open
+- a browser window's tabs listed under its picture, with the count on the row
+- a peek at any desktop's windows from its row, and while choosing where deleted ones go
+- a tray notice after a restart with a click into sort mode
 - palette sizes itself to the monitor it opens on and does not resize while it is up
 - in-app help, and a config file that documents itself
 - errors surface as tray balloons and always land in the log
 
-Not yet built: mouse-button binding, marking several windows to move together, moving every
-window of one application. See the deferred list in docs/NOTES.md.
+Not yet built: mouse-button binding, searching browser tabs by title. See the deferred list in
+docs/NOTES.md.

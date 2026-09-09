@@ -103,6 +103,35 @@ public sealed class TrayHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// An informational balloon with something to do about it: clicking runs
+    /// <paramref name="onClick"/>. Used for the after-restart notice. Unlike ShowError this
+    /// is not gated on ShowErrorNotifications; callers gate it on their own setting.
+    /// </summary>
+    public void ShowNotice(string message, Action onClick)
+    {
+        Log.Info($"notice: {message}");
+
+        // One handler at a time. NotifyIcon keeps the last balloon's handler wired, and a
+        // second notice would otherwise fire both.
+        if (_noticeHandler is not null)
+            _icon.BalloonTipClicked -= _noticeHandler;
+
+        _noticeHandler = (_, _) => onClick();
+        _icon.BalloonTipClicked += _noticeHandler;
+
+        try
+        {
+            _icon.ShowBalloonTip(15000, "Roost", message, ToolTipIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("could not show balloon", ex);
+        }
+    }
+
+    private EventHandler? _noticeHandler;
+
     public void SetStatus(string statusLine) => _icon.Text = Trim($"Roost — {statusLine}");
 
     /// <summary>NotifyIcon.Text throws above 63 characters.</summary>

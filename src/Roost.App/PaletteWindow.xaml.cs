@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,6 +10,7 @@ using Roost.Interop;
 // whose names it also defines.
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
 
 namespace Roost.App;
 
@@ -41,15 +43,24 @@ public partial class PaletteWindow : Window
         Rename,
 
         /// <summary>Choosing where a doomed desktop's windows should go.</summary>
-        DeleteChooseTarget
+        DeleteChooseTarget,
+
+        /// <summary>
+        /// Sort this desktop: the windows on the current desktop as a queue, each with a
+        /// suggested destination, Enter sending the highlighted (or marked) ones there.
+        /// </summary>
+        Sort,
+
+        /// <summary>Choosing a destination for the windows picked in <see cref="Sort"/>.</summary>
+        SortChooseTarget
     }
 
-    private sealed class Row
+    private sealed class Row : INotifyPropertyChanged
     {
         public string Display { get; init; } = "";
 
         /// <summary>Secondary line used by window results.</summary>
-        public string Detail { get; init; } = "";
+        public string Detail { get; set; } = "";
 
         private IReadOnlyList<Highlight.Segment>? _titleSegments;
         private IReadOnlyList<Highlight.Segment>? _detailSegments;
@@ -101,6 +112,91 @@ public partial class PaletteWindow : Window
 
         public int Index { get; init; }
         public int Score { get; set; }
+
+        // ---- sort mode ----
+
+        /// <summary>"→ Med", or "stays here", or empty when the record has nothing to say.</summary>
+        public string Suggestion { get; init; } = "";
+
+        /// <summary>The reason, in small type: "last seen there", "or Comm  ·  6 looked like this".</summary>
+        public string SuggestionWhy { get; init; } = "";
+
+        public bool SuggestionGuess { get; init; }
+
+        /// <summary>The "stays here" case: drawn dim rather than blue.</summary>
+        public bool SuggestionNone { get; init; }
+
+        public bool HasSuggestion => Suggestion.Length > 0;
+
+        /// <summary>Where Enter sends the window; null when there is no suggestion.</summary>
+        public Guid? SuggestionTarget { get; init; }
+
+        /// <summary>Show the tick/ring column at all (sort mode rows).</summary>
+        public bool ShowMark { get; init; }
+
+        public bool Marked { get; init; }
+
+        /// <summary>Application identity, kept so the preview can ask a browser for its tabs.</summary>
+        public WindowFaces.Face? Face { get; init; }
+
+        // ---- tile grid ----
+
+        private ImageSource? _tile;
+
+        /// <summary>The small picture in grid view, filled in as captures land.</summary>
+        public ImageSource? Tile
+        {
+            get => _tile;
+            set
+            {
+                _tile = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Tile)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TileIconVisibility)));
+            }
+        }
+
+        public double TileWidth { get; init; } = 128;
+        public double TileHeight { get; init; } = 80;
+        public Visibility TileIconVisibility => Tile is null && Icon is not null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility MarkVisibility => Marked ? Visibility.Visible : Visibility.Collapsed;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        /// <summary>
+        /// Replaces the detail line in place. Used when a browser's tab count arrives after
+        /// the row is already on screen; rebuilding the whole list for that would lose the
+        /// selection and flash.
+        /// </summary>
+        public void SetDetail(string detail)
+        {
+            Detail = detail;
+            _detailSegments = Highlight.Plain(detail);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Detail)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DetailSegments)));
+        }
+    }
+
+    /// <summary>What the preview panel shows for a window: a picture and a word on where it came from.</summary>
+    private sealed record Picture(ImageSource? Image, string Caption);
+
+    /// <summary>One cell of the desktop mosaic.</summary>
+    private sealed class MosaicCell
+    {
+        public ImageSource? Image { get; init; }
+        public ImageSource? Icon { get; init; }
+        public string Title { get; init; } = "";
+        public double CellHeight { get; init; }
+        public Visibility IconVisibility => Image is null && Icon is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>One line of the browser tab list.</summary>
+    private sealed class TabLine
+    {
+        public string Title { get; init; } = "";
+        public string Tag { get; init; } = "";
+        public FontWeight Weight { get; init; } = FontWeights.Normal;
+        public Brush Colour { get; init; } = Brushes.Gray;
+        public Brush Dot { get; init; } = Brushes.Gray;
     }
 
     private readonly DesktopService _desktops;
@@ -108,6 +204,44 @@ public partial class PaletteWindow : Window
     private readonly AppState _state;
     private readonly Mode _mode;
     private readonly Action<string> _reportError;
+
+    /// <summary>Roost's memory of windows, or null when RememberWindows is off.</summary>
+    private readonly WindowLedger? _ledger;
+
+    /// <summary>Sort mode: windows ticked for a batch move.</summary>
+    private readonly HashSet<IntPtr> _marked = [];
+
+    /// <summary>Sort mode: how many windows have left this desktop during this visit.</summary>
+    private int _sent;
+
+    /// <summary>Windows waiting for a destination in the SortChooseTarget stage.</summary>
+    private List<IntPtr> _pending = [];
+
+    /// <summary>The sort queue as last drawn, so "the next window after this one" can be
+    /// answered after the list has been rebuilt or replaced by the destination chooser.</summary>
+    private List<Row> _sortRows = [];
+
+    /// <summary>The window highlighted in the queue when a send began. The row after it is
+    /// what should be highlighted when the queue comes back.</summary>
+    private IntPtr _sortAnchor;
+
+    /// <summary>Suggestions per window, computed once per list read.</summary>
+    private readonly Dictionary<IntPtr, Suggestion?> _suggestions = [];
+
+    /// <summary>Browser tab lists per window, for the life of the palette. Null means asked and
+    /// got nothing; absent means not asked yet.</summary>
+    private readonly Dictionary<IntPtr, IReadOnlyList<BrowserTabs.Tab>?> _tabs = [];
+    private readonly HashSet<IntPtr> _tabsInFlight = [];
+
+    /// <summary>Desktop mosaics per desktop, for the life of the palette.</summary>
+    private readonly Dictionary<Guid, List<MosaicCell>> _mosaics = [];
+
+    /// <summary>Sort mode: pictures instead of rows. Tab toggles; remembered for the palette's life.</summary>
+    private bool _gridView;
+
+    /// <summary>Grid pictures per window, so a rebuilt row gets its picture back at once.</summary>
+    private readonly Dictionary<IntPtr, ImageSource?> _tiles = [];
+    private bool _tilesRunning;
 
     /// <summary>
     /// The window to act on, captured at hotkey time before this palette existed. Doing it
@@ -133,7 +267,7 @@ public partial class PaletteWindow : Window
     /// <summary>Application identity, colour and icon per window, cached for this palette.</summary>
     private readonly WindowFaces _faces = new();
 
-    private readonly Dictionary<IntPtr, ImageSource?> _previews = [];
+    private readonly Dictionary<IntPtr, Picture> _previews = [];
 
     /// <summary>
     /// Bumped on every selection change. A capture that finishes after the selection has
@@ -171,7 +305,9 @@ public partial class PaletteWindow : Window
         AppState state,
         Mode mode,
         IntPtr capturedWindow,
-        Action<string> reportError)
+        Action<string> reportError,
+        WindowLedger? ledger = null,
+        bool startInSort = false)
     {
         InitializeComponent();
 
@@ -181,6 +317,7 @@ public partial class PaletteWindow : Window
         _mode = mode;
         _captured = capturedWindow;
         _reportError = reportError;
+        _ledger = ledger;
 
         // Decided once, before anything is measured: every panel's width comes from this and
         // the numbers must not move around underneath a palette that is already on screen.
@@ -188,6 +325,9 @@ public partial class PaletteWindow : Window
 
         LoadDesktops();
         ShowMainStage(preserveQuery: false);
+
+        if (startInSort)
+            ShowSortStage();
 
         PreviewKeyDown += OnKey;
 
@@ -219,6 +359,9 @@ public partial class PaletteWindow : Window
         // Anything derived from where windows live is stale the moment the list is re-read.
         _windowDesktops.Clear();
         _windowTitles.Clear();
+        _suggestions.Clear();
+
+        RememberWindows();
 
         // Just the name, in its own panel. The banner is glanced at, not read.
         CurrentDesktopText.Text = desktops.FirstOrDefault(d => d.Id == _currentDesktop) is { } current
@@ -307,6 +450,7 @@ public partial class PaletteWindow : Window
         _stage = Stage.Main;
 
         Query.Visibility = Visibility.Visible;
+        ShowList(grid: false);
 
         if (!preserveQuery)
         {
@@ -340,10 +484,13 @@ public partial class PaletteWindow : Window
         keys.Add("F2  rename");
         keys.Add("Ctrl+↑ Ctrl+↓  reorder");
         keys.Add("Delete  delete");
+        keys.Add("F3  sort this desktop");
+        keys.Add("F4  show it");
         keys.Add("type a new name  create");
         keys.Add("Esc  cancel");
 
         FooterText.Text = string.Join("      ", keys);
+        UpdateHint();
 
         // Ceiling first, then fill: see PrepareHeight. Doing it the other way round shows a
         // frame of the palette at the wrong height.
@@ -616,19 +763,22 @@ public partial class PaletteWindow : Window
                     out var titleHits, out var appHits, out var score))
                 continue;
 
+            var detail = DetailFor(hWnd, face);
+
             rows.Add(new Row
             {
                 IsWindow = true,
                 WindowHandle = hWnd,
                 DesktopId = desktopId,
                 Display = title,
-                Detail = face.AppName,
+                Detail = detail,
                 Accent = face.Accent,
                 Icon = face.Icon,
+                Face = face,
                 Badge = desktop.DisplayName,
                 IsHere = desktopId == current,
                 TitleSegments = Highlight.Split(title, titleHits),
-                DetailSegments = Highlight.Split(face.AppName, appHits),
+                DetailSegments = Highlight.Split(detail, appHits),
                 Index = zOrder++,
                 Score = score
             });
@@ -771,27 +921,50 @@ public partial class PaletteWindow : Window
         element.BeginAnimation(OpacityProperty, fade);
     }
 
-    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdatePreview();
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (Tiles.Visibility == Visibility.Visible && Items.SelectedItem is Row row
+            && !ReferenceEquals(Tiles.SelectedItem, row))
+        {
+            Tiles.SelectedItem = row;
+            Tiles.ScrollIntoView(row);
+        }
+
+        UpdatePreview();
+    }
 
     /// <summary>
-    /// Captures the highlighted window off the UI thread, because PrintWindow is a
-    /// synchronous message into another process and an unresponsive app would otherwise
-    /// freeze the palette mid-keystroke. Results are cached, so walking back up the list is
-    /// instant and a window is never captured twice.
+    /// Decides what the panel beside the list should show for the highlighted row, and
+    /// shows it. A window row gets a picture of that window and, for a browser, its tabs.
+    /// A desktop row with windows on it gets a mosaic of those windows. Anything else fades
+    /// the panel out.
     ///
-    /// The panel itself fades with the selection: visible over a window row, gone over a
-    /// desktop row. Opacity only, never layout — the column keeps its place so the list
-    /// never reflows as the selection walks across mixed rows.
+    /// Everything slow runs off the UI thread: PrintWindow is a synchronous message into
+    /// another process, and the first UI Automation question to a browser can take most of
+    /// a second. Results are cached for the life of the palette and carry the generation
+    /// they were asked for, so a slow answer for a row you have already left is dropped.
     /// </summary>
     private void UpdatePreview()
     {
         var generation = ++_previewGeneration;
 
-        var handle = _stage == Stage.Main && Items.SelectedItem is Row { IsWindow: true } row
+        UpdateHint();
+
+        var row = Items.SelectedItem as Row;
+
+        var window = _stage is Stage.Main or Stage.Sort && row is { IsWindow: true }
             ? row.WindowHandle
             : IntPtr.Zero;
 
-        var wanted = handle != IntPtr.Zero && _previewWidth > 0;
+        Guid? desktop = _stage switch
+        {
+            Stage.DeleteChooseTarget => _subject,
+            Stage.Main or Stage.SortChooseTarget
+                when row is { IsWindow: false, DesktopId: { } d } && CountOn(d) > 0 => d,
+            _ => null
+        };
+
+        var wanted = _previewWidth > 0 && (window != IntPtr.Zero || desktop is not null);
 
         PreviewPanel.IsHitTestVisible = wanted;
         Fade(PreviewPanel, wanted ? 1 : 0);
@@ -799,38 +972,338 @@ public partial class PaletteWindow : Window
         if (!wanted)
             return;
 
-        if (_previews.TryGetValue(handle, out var cached))
+        if (window != IntPtr.Zero)
+            ShowWindowPreview(window, row!, generation);
+        else
+            ShowDesktopPreview(desktop!.Value, generation);
+    }
+
+    /// <summary>
+    /// The greyed text in the search box in sort mode: the desktop a bare Enter would send
+    /// the highlighted window to. Gone as soon as anything is typed.
+    /// </summary>
+    private void UpdateHint()
+    {
+        var hint = _stage == Stage.Sort && Query.Text.Length == 0
+                   && Items.SelectedItem is Row { SuggestionTarget: { } target }
+            ? NameOf(target)
+            : "";
+
+        QueryHint.Text = hint;
+        QueryHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ShowWindowPreview(IntPtr hWnd, Row row, int generation)
+    {
+        Mosaic.Visibility = Visibility.Collapsed;
+
+        ShowTabs(hWnd, row.Face, generation);
+
+        if (_previews.TryGetValue(hWnd, out var cached))
         {
-            ShowPreview(cached, generation);
+            ShowPicture(cached, generation);
             return;
         }
 
+        // Enough pixels to fill the panel at 150% scaling without being upscaled and
+        // blurred, and no more: this is held in memory for every row visited.
         var capture = Math.Max(480, (int)(_previewWidth * 1.6));
+        var record = _ledger?.Of(hWnd);
+        var minimized = Native.IsIconic(hWnd);
 
         // Leave whatever is on screen alone until the new capture lands. Blanking first
         // makes arrowing down the list flicker through empty boxes.
         Task.Run(() =>
         {
-            // Enough pixels to fill the panel at 150% scaling without being upscaled and
-            // blurred, and no more: this is held in memory for every row visited.
-            var image = WindowPreview.Capture(handle, capture);
+            var picture = TakePicture(hWnd, capture, record, minimized);
 
             Dispatcher.BeginInvoke(() =>
             {
-                _previews[handle] = image;
-                ShowPreview(image, generation);
+                _previews[hWnd] = picture;
+                ShowPicture(picture, generation);
             });
         });
     }
 
-    private void ShowPreview(ImageSource? image, int generation)
+    /// <summary>
+    /// Live capture first; the stored picture second; an explanation third. Windows has no
+    /// picture of a minimized window and will not give one to anyone, so for those the
+    /// stored picture is the only picture there is, and the caption says how old it is.
+    /// </summary>
+    private static Picture TakePicture(IntPtr hWnd, int width, WindowRecord? record, bool minimized)
+    {
+        if (!minimized && WindowPreview.Capture(hWnd, width) is { } live)
+            return new Picture(live, "Live");
+
+        if (record is not null && PictureStore.Load(record) is { } stored)
+            return new Picture(stored,
+                (minimized ? "Minimized  ·  " : "") + $"picture from {Ago(record.Pictured)}");
+
+        return new Picture(null, minimized
+            ? "Minimized, and Roost has never seen it open.\nF4 brings it up behind Roost and takes its picture."
+            : "No preview available");
+    }
+
+    private static string Ago(DateTime? utc)
+    {
+        if (utc is null)
+            return "earlier";
+
+        var span = DateTime.UtcNow - utc.Value;
+
+        return span.TotalMinutes < 2 ? "just now"
+            : span.TotalMinutes < 90 ? $"{(int)span.TotalMinutes} min ago"
+            : span.TotalHours < 36 ? $"{(int)Math.Round(span.TotalHours)} h ago"
+            : $"{(int)Math.Round(span.TotalDays)} days ago";
+    }
+
+    private void ShowPicture(Picture picture, int generation)
     {
         if (generation != _previewGeneration || _closing)
             return;
 
-        PreviewImage.Source = image;
-        PreviewImage.Visibility = image is null ? Visibility.Collapsed : Visibility.Visible;
-        PreviewEmpty.Visibility = image is null ? Visibility.Visible : Visibility.Collapsed;
+        var hasImage = picture.Image is not null;
+
+        PreviewImage.Source = picture.Image;
+        PreviewImage.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
+
+        PreviewEmpty.Text = hasImage ? "" : picture.Caption;
+        PreviewEmpty.Visibility = hasImage ? Visibility.Collapsed : Visibility.Visible;
+
+        PreviewCaption.Text = picture.Caption;
+        PreviewCaption.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// Asks a browser window for its tabs and lists them under the picture. Only browsers are
+    /// asked, only when highlighted, and only once per palette: the asking is what switches
+    /// the browser into its accessibility mode, so it is kept to a minimum.
+    /// </summary>
+    private void ShowTabs(IntPtr hWnd, WindowFaces.Face? face, int generation)
+    {
+        if (!_config.ShowBrowserTabs || face is null || !BrowserTabs.IsBrowser(face.ProcessName))
+        {
+            TabsPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (_tabs.TryGetValue(hWnd, out var known))
+        {
+            RenderTabs(known, generation);
+            return;
+        }
+
+        // Keep the previous window's list off the screen while this one is fetched.
+        TabsPanel.Visibility = Visibility.Collapsed;
+
+        FetchTabs(hWnd, face, tabs => RenderTabs(tabs, generation));
+    }
+
+    /// <summary>Reads a browser's tabs off the UI thread, once, and calls back on it.</summary>
+    private void FetchTabs(IntPtr hWnd, WindowFaces.Face face, Action<IReadOnlyList<BrowserTabs.Tab>?>? then = null)
+    {
+        if (_tabs.ContainsKey(hWnd) || !_tabsInFlight.Add(hWnd))
+            return;
+
+        Task.Run(() =>
+        {
+            var tabs = BrowserTabs.Read(hWnd, face.ProcessName);
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                _tabsInFlight.Remove(hWnd);
+                _tabs[hWnd] = tabs;
+                RefreshDetail(hWnd);
+                then?.Invoke(tabs);
+            });
+        });
+    }
+
+    private void RenderTabs(IReadOnlyList<BrowserTabs.Tab>? tabs, int generation)
+    {
+        if (generation != _previewGeneration || _closing)
+            return;
+
+        if (tabs is null || tabs.Count == 0)
+        {
+            TabsPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var text = (Brush)FindResource("TextBrush");
+        var dim = (Brush)FindResource("DimBrush");
+        var accent = (Brush)FindResource("AccentBrush");
+
+        TabsHeader.Text = tabs.Count == 1 ? "1 tab" : $"{tabs.Count} tabs";
+        Tabs.ItemsSource = tabs.Select(t => new TabLine
+        {
+            Title = t.Title,
+            Tag = t.Active ? "in front" : "",
+            Weight = t.Active ? FontWeights.SemiBold : FontWeights.Normal,
+            Colour = t.Active ? text : dim,
+            Dot = t.Active ? accent : dim
+        }).ToList();
+
+        TabsPanel.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>"Google Chrome  ·  7 tabs" once the count is known, plain app name until then.</summary>
+    private string DetailFor(IntPtr hWnd, WindowFaces.Face face) =>
+        _tabs.TryGetValue(hWnd, out var tabs) && tabs is { Count: > 0 }
+            ? $"{face.AppName}  ·  {(tabs.Count == 1 ? "1 tab" : $"{tabs.Count} tabs")}"
+            : face.AppName;
+
+    /// <summary>Updates the on-screen row for a window whose tab count has just arrived.</summary>
+    private void RefreshDetail(IntPtr hWnd)
+    {
+        if (Items.ItemsSource is not IEnumerable<Row> rows)
+            return;
+
+        foreach (var row in rows)
+        {
+            if (row.IsWindow && row.WindowHandle == hWnd && row.Face is { } face)
+                row.SetDetail(DetailFor(hWnd, face));
+        }
+    }
+
+    /// <summary>
+    /// A peek at a desktop: small pictures of up to six of its windows, so "what is on Med"
+    /// can be answered without going there. Windows on other desktops are cloaked, not
+    /// hidden, so PrintWindow still draws them; minimized ones fall back to the stored
+    /// picture, then to the app's icon.
+    /// </summary>
+    private void ShowDesktopPreview(Guid desktopId, int generation)
+    {
+        PreviewImage.Visibility = Visibility.Collapsed;
+        PreviewEmpty.Visibility = Visibility.Collapsed;
+        TabsPanel.Visibility = Visibility.Collapsed;
+
+        if (_mosaics.TryGetValue(desktopId, out var cached))
+        {
+            RenderMosaic(desktopId, cached, generation);
+            return;
+        }
+
+        const int most = 6;
+
+        var handles = _windowsByDesktop.TryGetValue(desktopId, out var all) ? all.Take(most).ToList() : [];
+
+        if (handles.Count == 0)
+        {
+            RenderMosaic(desktopId, [], generation);
+            return;
+        }
+
+        // Cells are half the panel wide; the height keeps a 16:10 window from being cropped
+        // and gives a portrait one letterbox room, without the mosaic outgrowing the list.
+        var cellWidth = (_previewWidth - 24 - 16) / 2;
+        var cellHeight = Math.Round(cellWidth * 0.62);
+        var captureWidth = (int)(cellWidth * 1.6);
+
+        // Identity and titles are read here, on the UI thread, where the caches live.
+        var jobs = handles.Select(h =>
+        {
+            var face = _faces.Of(h);
+            var title = _windowTitles.TryGetValue(h, out var t)
+                ? t
+                : _windowTitles[h] = WindowFaces.CleanTitle(Native.GetWindowTitle(h), face);
+            return (Handle: h, Face: face, Title: title, Record: _ledger?.Of(h), Minimized: Native.IsIconic(h));
+        }).ToList();
+
+        Task.Run(() =>
+        {
+            var cells = new List<MosaicCell>();
+
+            foreach (var job in jobs)
+            {
+                var image = TakePicture(job.Handle, captureWidth, job.Record, job.Minimized).Image;
+
+                cells.Add(new MosaicCell
+                {
+                    Image = image,
+                    Icon = job.Face.Icon,
+                    Title = job.Title,
+                    CellHeight = cellHeight
+                });
+            }
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                _mosaics[desktopId] = cells;
+                RenderMosaic(desktopId, cells, generation);
+            });
+        });
+    }
+
+    private void RenderMosaic(Guid desktopId, List<MosaicCell> cells, int generation)
+    {
+        if (generation != _previewGeneration || _closing)
+            return;
+
+        var count = CountOn(desktopId);
+
+        Mosaic.ItemsSource = cells;
+        Mosaic.Visibility = cells.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        PreviewCaption.Text = $"On {NameOf(desktopId)}  ·  {count} window{(count == 1 ? "" : "s")}"
+                              + (count > cells.Count ? $"  ·  showing {cells.Count}" : "");
+        PreviewCaption.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// F4: bring the highlighted window up so it can be looked at, and take its picture.
+    ///
+    /// On the current desktop the window is restored (if minimized) and raised without
+    /// being activated, so it appears directly behind the palette while the search box
+    /// keeps the typing focus: press F4, glance, type the desktop, Enter. It stays open
+    /// afterwards, which is what the Win+Tab habit this replaces did too. On another
+    /// desktop nothing is visible either way, so a minimized window is restored, captured
+    /// and minimized again in one go.
+    /// </summary>
+    private void ShowIt(IntPtr hWnd)
+    {
+        if (!Native.IsWindow(hWnd))
+            return;
+
+        var onCurrent = _desktops.GetWindowDesktopId(hWnd) == _currentDesktop;
+        var minimized = Native.IsIconic(hWnd);
+
+        if (minimized)
+            Native.RestoreWithoutActivating(hWnd);
+
+        if (onCurrent)
+            Native.BringToTopWithoutActivating(hWnd);
+
+        var record = _ledger?.Of(hWnd);
+        var capture = Math.Max(480, (int)(_previewWidth * 1.6));
+        var generation = _previewGeneration;
+
+        Task.Run(async () =>
+        {
+            // A freshly restored window needs a frame or two to draw itself.
+            await Task.Delay(350);
+
+            var picture = TakePicture(hWnd, capture, record, minimized: false);
+
+            if (record is not null && picture.Image is not null)
+            {
+                PictureStore.Capture(hWnd, record);
+                _ledger?.MarkDirty();
+            }
+
+            // Only the invisible case is tidied up; a window brought up behind the palette
+            // is meant to stay.
+            if (!onCurrent && minimized)
+                Native.MinimizeWithoutActivating(hWnd);
+
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                _previews[hWnd] = picture;
+
+                if (generation == _previewGeneration && Items.SelectedItem is Row r && r.WindowHandle == hWnd)
+                    ShowPicture(picture, generation);
+            });
+        });
     }
 
     /// <summary>Strips the leading "12.  " position prefix so filtering matches names only.</summary>
@@ -898,6 +1371,14 @@ public partial class PaletteWindow : Window
             case Stage.DeleteChooseTarget:
                 ApplyDeleteTargetFilter(Query.Text);
                 break;
+
+            case Stage.Sort:
+                ApplySortFilter(Query.Text);
+                break;
+
+            case Stage.SortChooseTarget:
+                ApplySortTargetFilter(Query.Text);
+                break;
         }
     }
 
@@ -925,6 +1406,15 @@ public partial class PaletteWindow : Window
         if (_stage == Stage.DeleteChooseTarget)
         {
             CommitDelete();
+        }
+        else if (_stage == Stage.SortChooseTarget)
+        {
+            CommitSortTarget(follow: false);
+        }
+        else if (_stage == Stage.Sort)
+        {
+            // A click in sort mode only highlights: the preview updates and the keys act on
+            // it. Sending on a click would make a mis-click a move.
         }
         else if (_stage == Stage.Main)
         {
@@ -956,6 +1446,15 @@ public partial class PaletteWindow : Window
                     Cancel();
                     break;
 
+                case Stage.Sort:
+                    ShowMainStage(preserveQuery: false);
+                    break;
+
+                case Stage.SortChooseTarget:
+                    _pending = [];
+                    ShowSortStage(preserveQuery: false, select: _sortAnchor);
+                    break;
+
                 default:
                     ShowMainStage(preserveQuery: false, select: _subject);
                     break;
@@ -966,14 +1465,17 @@ public partial class PaletteWindow : Window
 
         if (key is Key.Up or Key.Down or Key.PageUp or Key.PageDown && !ctrl)
         {
-            // Reordering owns Ctrl+arrows; plain arrows always move the selection.
+            // Reordering owns Ctrl+arrows; plain arrows always move the selection. In the
+            // tile grid a row of the list is a row of tiles, so up and down jump by columns.
+            var stride = _stage == Stage.Sort && _gridView ? TileColumns() : 1;
+
             e.Handled = true;
             MoveSelection(key switch
             {
-                Key.Up => -1,
-                Key.Down => 1,
-                Key.PageUp => -8,
-                _ => 8
+                Key.Up => -stride,
+                Key.Down => stride,
+                Key.PageUp => -8 * stride,
+                _ => 8 * stride
             });
             return;
         }
@@ -999,6 +1501,18 @@ public partial class PaletteWindow : Window
                     CommitDelete();
                 }
                 break;
+
+            case Stage.Sort:
+                OnSortKey(e, key, ctrl, alt);
+                break;
+
+            case Stage.SortChooseTarget:
+                if (key == Key.Enter)
+                {
+                    e.Handled = true;
+                    CommitSortTarget(follow: alt);
+                }
+                break;
         }
     }
 
@@ -1019,6 +1533,16 @@ public partial class PaletteWindow : Window
             case Key.F2 when desktop?.DesktopId is { } toRename:
                 e.Handled = true;
                 ShowRenameStage(toRename);
+                break;
+
+            case Key.F3:
+                e.Handled = true;
+                ShowSortStage();
+                break;
+
+            case Key.F4 when Items.SelectedItem is Row { IsWindow: true } shown:
+                e.Handled = true;
+                ShowIt(shown.WindowHandle);
                 break;
 
             // Bare Delete, not Alt+Delete, which means it collides with forward-delete in
@@ -1054,14 +1578,29 @@ public partial class PaletteWindow : Window
 
     private void MoveSelection(int delta)
     {
+        // In the tile grid, walk the tiles: it has no separator row, so a stride of one grid
+        // row is exactly the column count, which is not true of the list behind it.
+        if (_stage == Stage.Sort && _gridView && Tiles.Items.Count > 0)
+        {
+            var tile = Math.Clamp(Tiles.SelectedIndex + delta, 0, Tiles.Items.Count - 1);
+            Tiles.SelectedIndex = tile;
+            Tiles.ScrollIntoView(Tiles.Items[tile]);
+            return;
+        }
+
         var count = Items.Items.Count;
         if (count == 0)
             return;
 
-        // Skip past informational rows so the selection never lands somewhere inert.
+        // Step over informational rows so the selection never lands somewhere inert, and
+        // so a separator in the middle of the list is not a wall the arrow keys stop at.
+        var step = delta < 0 ? -1 : 1;
         var next = Math.Clamp(Items.SelectedIndex + delta, 0, count - 1);
 
-        if (Items.Items[next] is Row { Selectable: false })
+        while (next >= 0 && next < count && Items.Items[next] is Row { Selectable: false })
+            next += step;
+
+        if (next < 0 || next >= count)
             return;
 
         Items.SelectedIndex = next;
@@ -1454,6 +1993,636 @@ public partial class PaletteWindow : Window
     }
 
     // -----------------------------------------------------------------------
+    // remembering
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Brings the window record up to date with everything currently open. Runs on every
+    /// list read, which is the one place the palette already knows every window's desktop,
+    /// so it costs a title read and a rect per window on top of work already being done.
+    /// </summary>
+    private void RememberWindows()
+    {
+        if (_ledger is null)
+            return;
+
+        foreach (var (desktopId, handles) in _windowsByDesktop)
+        {
+            foreach (var hWnd in handles)
+            {
+                Native.GetWindowThreadProcessId(hWnd, out var processId);
+                if (processId == (uint)Environment.ProcessId)
+                    continue;
+
+                var face = _faces.Of(hWnd);
+
+                if (!_windowTitles.TryGetValue(hWnd, out var title))
+                    _windowTitles[hWnd] = title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
+
+                _ledger.Touch(hWnd, desktopId, face, title);
+            }
+        }
+
+        _ledger.Flush();
+    }
+
+    private Suggestion? SuggestionFor(IntPtr hWnd, Guid current, ISet<Guid> existing)
+    {
+        if (_ledger is null)
+            return null;
+
+        if (!_suggestions.TryGetValue(hWnd, out var suggestion))
+            _suggestions[hWnd] = suggestion = _ledger.Suggest(hWnd, current, existing, NameOf);
+
+        return suggestion;
+    }
+
+    // -----------------------------------------------------------------------
+    // sort this desktop
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The queue view: every window on the desktop you are standing on, each with where it
+    /// probably belongs. Enter sends the highlighted one there and the next lights up, so a
+    /// pile of sixty windows after a restart is a run of Enters with a glance at each. The
+    /// palette stays open throughout.
+    /// </summary>
+    private void ShowSortStage(bool preserveQuery = false, IntPtr select = default)
+    {
+        _stage = Stage.Sort;
+
+        Query.Visibility = Visibility.Visible;
+        ShowList(grid: _gridView);
+
+        if (!preserveQuery)
+        {
+            _suppressFilter = true;
+            Query.Text = "";
+            _suppressFilter = false;
+        }
+
+        HeaderText.Text = SortHeader();
+
+        FooterText.Text = string.Join("      ",
+            "Enter  send to the suggestion",
+            "Ctrl+Enter  pick another desktop",
+            "↓  leave it here, next",
+            "F4  show it",
+            "Ctrl+Space  mark",
+            "Ctrl+A  mark all shown",
+            _gridView ? "Tab  list" : "Tab  pictures",
+            "Esc  back");
+
+        PrepareHeight();
+        ApplySortFilter(Query.Text, select);
+        Reposition();
+
+        Query.Focus();
+        Keyboard.Focus(Query);
+    }
+
+    private string SortHeader()
+    {
+        if (_currentDesktop is not { } current)
+            return "Sort this desktop";
+
+        var remaining = CountOn(current);
+        var total = remaining + _sent;
+
+        var text = $"Sort this desktop  ·  {remaining} of {total} window{(total == 1 ? "" : "s")} still on {NameOf(current)}";
+
+        if (_sent > 0)
+            text += $"  ·  {_sent} sent";
+
+        if (_marked.Count > 0)
+            text += $"  ·  {_marked.Count} marked";
+
+        return text;
+    }
+
+    /// <summary>
+    /// Fills the queue. Windows with a plain suggestion first, then guesses, then the ones
+    /// the record has nothing to say about, each group in Z order, so the top of the list is
+    /// where Enter is most likely to be right. A typed filter narrows the queue the same way
+    /// the main list narrows.
+    /// </summary>
+    private void ApplySortFilter(string query, IntPtr select = default)
+    {
+        query = query.Trim();
+        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        // Which window to leave highlighted: the one asked for (the row after a sent one),
+        // else the one already highlighted, else the top.
+        var keepHandle = select != IntPtr.Zero
+            ? select
+            : (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+
+        var rows = new List<Row>();
+
+        if (_currentDesktop is { } current)
+        {
+            var desktops = _desktops.List();
+            var existing = desktops.Select(d => d.Id).ToHashSet();
+            var here = NameOf(current);
+            var handles = _windowsByDesktop.TryGetValue(current, out var list) ? list : [];
+            var z = 0;
+
+            foreach (var hWnd in handles)
+            {
+                Native.GetWindowThreadProcessId(hWnd, out var processId);
+                if (processId == (uint)Environment.ProcessId)
+                    continue;
+
+                var face = _faces.Of(hWnd);
+
+                if (!_windowTitles.TryGetValue(hWnd, out var title))
+                    _windowTitles[hWnd] = title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
+
+                if (!Matches(title, face.AppName, here, terms, out var titleHits, out var appHits, out var score))
+                    continue;
+
+                var suggestion = SuggestionFor(hWnd, current, existing);
+                var livedHere = suggestion is null && _ledger?.HasLivedOn(hWnd, current) == true;
+                var detail = DetailFor(hWnd, face);
+
+                rows.Add(new Row
+                {
+                    IsWindow = true,
+                    WindowHandle = hWnd,
+                    DesktopId = current,
+                    Display = title,
+                    Detail = detail,
+                    Accent = face.Accent,
+                    Icon = face.Icon,
+                    Face = face,
+                    TitleSegments = Highlight.Split(title, titleHits),
+                    DetailSegments = Highlight.Split(detail, appHits),
+                    Index = z++,
+                    Score = score,
+                    ShowMark = true,
+                    Marked = _marked.Contains(hWnd),
+                    Suggestion = suggestion is not null
+                        ? $"→ {NameOf(suggestion.Desktop)}{(suggestion.Guess ? "?" : "")}"
+                        : livedHere ? "stays here" : "",
+                    SuggestionWhy = suggestion?.Why ?? (livedHere ? "always here" : ""),
+                    SuggestionGuess = suggestion?.Guess ?? false,
+                    SuggestionNone = suggestion is null && livedHere,
+                    SuggestionTarget = suggestion?.Desktop,
+                    TileWidth = TileWidth,
+                    TileHeight = Math.Round(TileWidth * 0.62),
+                    Tile = _tiles.TryGetValue(hWnd, out var tile) ? tile : null
+                });
+            }
+
+            static int Group(Row r) => r.SuggestionTarget is null ? 2 : r.SuggestionGuess ? 1 : 0;
+
+            rows = rows
+                .OrderBy(Group)
+                .ThenByDescending(r => terms.Length > 0 ? r.Score : 0)
+                .ThenBy(r => r.Index)
+                .ToList();
+
+            // A line between "has a suggestion" and "does not", when both are present, so
+            // the run of Enters has a visible end.
+            var firstPlain = rows.FindIndex(r => r.SuggestionTarget is null);
+            if (firstPlain > 0)
+                rows.Insert(firstPlain, new Row { Selectable = false, Display = "— no suggestion —" });
+        }
+
+        Items.ItemsSource = rows;
+        _sortRows = rows;
+
+        // The grid shows the same rows minus the separator, and follows the list's selection.
+        Tiles.ItemsSource = rows.Where(r => r.Selectable).ToList();
+
+        if (rows.Count == 0)
+        {
+            Items.SelectedIndex = -1;
+            UpdateHint();
+            return;
+        }
+
+        var index = keepHandle != IntPtr.Zero ? rows.FindIndex(r => r.WindowHandle == keepHandle) : -1;
+
+        if (index < 0)
+            index = 0;
+
+        while (index < rows.Count && !rows[index].Selectable)
+            index++;
+
+        if (index >= rows.Count)
+            index = rows.FindIndex(r => r.Selectable);
+
+        Items.SelectedIndex = index;
+
+        if (index >= 0)
+            Items.ScrollIntoView(rows[index]);
+
+        if (_gridView)
+            StartTiles(rows);
+
+        // Tab counts for the browser windows in the queue, filled in as they arrive. Only
+        // here: this is the view where "which of these six BlueSphereAI windows" matters most.
+        if (_config.ShowBrowserTabs)
+        {
+            foreach (var row in rows)
+            {
+                if (row.Face is { } face && BrowserTabs.IsBrowser(face.ProcessName))
+                    FetchTabs(row.WindowHandle, face);
+            }
+        }
+
+        UpdateHint();
+    }
+
+    private void OnSortKey(KeyEventArgs e, Key key, bool ctrl, bool alt)
+    {
+        var row = Items.SelectedItem as Row;
+
+        switch (key)
+        {
+            case Key.Enter when ctrl:
+                e.Handled = true;
+                if (Chosen(row) is { Count: > 0 } toPlace)
+                    ShowSortTargetStage(toPlace);
+                break;
+
+            case Key.Enter:
+                e.Handled = true;
+                SendChosen(row);
+                break;
+
+            // Space is the search box's word separator, so marking is Ctrl+Space, or a bare
+            // Space when the box is empty and Space would have typed nothing useful.
+            case Key.Space when ctrl || Query.Text.Length == 0:
+                e.Handled = true;
+                if (row is { IsWindow: true })
+                    ToggleMark(row.WindowHandle);
+                break;
+
+            case Key.A when ctrl:
+                e.Handled = true;
+                MarkAllShown();
+                break;
+
+            case Key.F4 when row is { IsWindow: true }:
+                e.Handled = true;
+                ShowIt(row.WindowHandle);
+                break;
+
+            case Key.Tab:
+                e.Handled = true;
+                _gridView = !_gridView;
+                ShowSortStage(preserveQuery: true);
+                break;
+
+            // In the grid, left and right walk the tiles and up and down jump a row of them.
+            // The search box keeps left and right once there is text to move a caret through.
+            case Key.Left when _gridView && (ctrl || Query.Text.Length == 0):
+                e.Handled = true;
+                MoveSelection(-1);
+                break;
+
+            case Key.Right when _gridView && (ctrl || Query.Text.Length == 0):
+                e.Handled = true;
+                MoveSelection(+1);
+                break;
+        }
+    }
+
+    private const double TileWidth = 128;
+
+    /// <summary>How many tiles fit across the grid at its current width.</summary>
+    private int TileColumns() =>
+        Math.Max(1, (int)Math.Floor(Math.Max(Tiles.ActualWidth, _mainWidth - 24) / (TileWidth + 14)));
+
+    /// <summary>Swaps between the row list and the tile grid. Both are always populated.</summary>
+    private void ShowList(bool grid)
+    {
+        Items.Visibility = grid ? Visibility.Collapsed : Visibility.Visible;
+        Tiles.Visibility = grid ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnTileSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (Tiles.SelectedItem is Row row && !ReferenceEquals(Items.SelectedItem, row))
+            Items.SelectedItem = row;
+    }
+
+    /// <summary>
+    /// Takes the grid's pictures, one window at a time on one worker, in list order, and
+    /// hands each to its row as it lands. Sequential on purpose: sixty PrintWindows at once
+    /// would stall every app on the desktop for a moment, and the first rows are the ones
+    /// being looked at.
+    /// </summary>
+    private void StartTiles(List<Row> rows)
+    {
+        if (_tilesRunning)
+            return;
+
+        var wanted = rows
+            .Where(r => r.IsWindow && !_tiles.ContainsKey(r.WindowHandle))
+            .Select(r => (r.WindowHandle, Record: _ledger?.Of(r.WindowHandle), Minimized: Native.IsIconic(r.WindowHandle)))
+            .ToList();
+
+        if (wanted.Count == 0)
+            return;
+
+        _tilesRunning = true;
+        var width = (int)(TileWidth * 2.2);
+
+        Task.Run(() =>
+        {
+            foreach (var (hWnd, record, minimized) in wanted)
+            {
+                if (_closing)
+                    break;
+
+                var image = TakePicture(hWnd, width, record, minimized).Image;
+
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _tiles[hWnd] = image;
+
+                    if (Items.ItemsSource is IEnumerable<Row> current)
+                        foreach (var row in current)
+                            if (row.WindowHandle == hWnd)
+                                row.Tile = image;
+                });
+            }
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                _tilesRunning = false;
+
+                // Rows that arrived while this pass ran (a filter change, a send) get theirs now.
+                if (_gridView && _stage == Stage.Sort && Items.ItemsSource is List<Row> latest)
+                    StartTiles(latest);
+            });
+        });
+    }
+
+    /// <summary>The windows an action applies to: the marked ones if any, else the highlighted one.</summary>
+    private List<IntPtr> Chosen(Row? row)
+    {
+        if (_marked.Count > 0)
+            return _marked.Where(Native.IsWindow).ToList();
+
+        return row is { IsWindow: true } ? [row.WindowHandle] : [];
+    }
+
+    /// <summary>
+    /// Enter in sort mode. One window: to its suggestion, or ask where if it has none. Several
+    /// marked: to their shared suggestion if they all agree, otherwise ask once for the lot.
+    /// </summary>
+    private void SendChosen(Row? row)
+    {
+        var windows = Chosen(row);
+        if (windows.Count == 0)
+            return;
+
+        if (_currentDesktop is not { } current)
+            return;
+
+        var existing = _desktops.List().Select(d => d.Id).ToHashSet();
+
+        var targets = windows
+            .Select(h => SuggestionFor(h, current, existing)?.Desktop)
+            .Distinct()
+            .ToList();
+
+        var anchor = row?.WindowHandle ?? IntPtr.Zero;
+
+        if (targets.Count == 1 && targets[0] is { } agreed)
+            MoveMany(windows, agreed, anchor);
+        else
+            ShowSortTargetStage(windows);
+    }
+
+    private void ToggleMark(IntPtr hWnd)
+    {
+        if (!_marked.Remove(hWnd))
+            _marked.Add(hWnd);
+
+        HeaderText.Text = SortHeader();
+        ApplySortFilter(Query.Text);
+    }
+
+    /// <summary>Marks every window currently listed, or clears them all if they already are.</summary>
+    private void MarkAllShown()
+    {
+        if (Items.ItemsSource is not IEnumerable<Row> rows)
+            return;
+
+        var shown = rows.Where(r => r.IsWindow).Select(r => r.WindowHandle).ToList();
+
+        if (shown.Count > 0 && shown.All(_marked.Contains))
+            _marked.ExceptWith(shown);
+        else
+            _marked.UnionWith(shown);
+
+        HeaderText.Text = SortHeader();
+        ApplySortFilter(Query.Text);
+    }
+
+    /// <summary>
+    /// The window to highlight once <paramref name="leaving"/> have gone: the first one after
+    /// <paramref name="anchor"/> in the queue that is staying, else the nearest one before it.
+    /// Answered from the queue as it was drawn, by identity rather than by index, so it holds
+    /// whether one window goes or five marked ones scattered through the list do, and whether
+    /// the queue is still on screen or the destination chooser has replaced it.
+    /// </summary>
+    private IntPtr NextInQueue(IntPtr anchor, ICollection<IntPtr> leaving)
+    {
+        var handles = _sortRows.Where(r => r.IsWindow).Select(r => r.WindowHandle).ToList();
+        var at = handles.IndexOf(anchor);
+
+        if (at < 0)
+            return IntPtr.Zero;
+
+        for (var i = at + 1; i < handles.Count; i++)
+            if (!leaving.Contains(handles[i]))
+                return handles[i];
+
+        for (var i = at - 1; i >= 0; i--)
+            if (!leaving.Contains(handles[i]))
+                return handles[i];
+
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Moves windows off this desktop with the palette still up and still holding the
+    /// foreground, so nothing switches. Then re-reads and redraws the queue with the
+    /// selection on the row that slid into the sent one's place.
+    /// </summary>
+    private void MoveMany(List<IntPtr> windows, Guid target, IntPtr anchor)
+    {
+        var next = NextInQueue(anchor, windows);
+
+        MoveManyCore(windows, target);
+
+        LoadDesktops();
+        ShowSortStage(preserveQuery: true, select: next);
+    }
+
+    private int MoveManyCore(List<IntPtr> windows, Guid target)
+    {
+        var moved = 0;
+
+        foreach (var hWnd in windows)
+        {
+            if (!Native.IsWindow(hWnd))
+                continue;
+
+            if (_desktops.MoveWindow(hWnd, target, follow: false, out var error))
+            {
+                moved++;
+                _marked.Remove(hWnd);
+
+                if (_ledger?.Of(hWnd) is { } record)
+                    record.Desktop = target;
+            }
+            else
+            {
+                _reportError(error ?? "Could not move the window.");
+            }
+        }
+
+        if (moved > 0)
+        {
+            _sent += moved;
+            _state.RecordDestination(target, _config.RecentDestinationCount);
+            _ledger?.MarkDirty();
+        }
+
+        return moved;
+    }
+
+    /// <summary>
+    /// Where should these go? The desktops in positional order, filterable, with a create
+    /// row for a name that matches nothing, exactly like the delete stage's question.
+    /// </summary>
+    private void ShowSortTargetStage(List<IntPtr> windows)
+    {
+        _stage = Stage.SortChooseTarget;
+        _pending = windows;
+        _sortAnchor = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+        ShowList(grid: false);
+
+        HeaderText.Text = windows.Count == 1
+            ? $"Send  “{Trim(_windowTitles.TryGetValue(windows[0], out var t) ? t : Native.GetWindowTitle(windows[0]), 60)}”  to:"
+            : $"Send {windows.Count} windows to:";
+
+        FooterText.Text = string.Join("      ",
+            "Enter  send there and stay",
+            "Alt+Enter  send and follow",
+            "type a new name  create",
+            "Esc  back");
+
+        Query.Visibility = Visibility.Visible;
+
+        _suppressFilter = true;
+        Query.Text = "";
+        _suppressFilter = false;
+
+        ApplySortTargetFilter("");
+
+        Query.Focus();
+        Keyboard.Focus(Query);
+    }
+
+    private void ApplySortTargetFilter(string query)
+    {
+        query = query.Trim();
+
+        var rows = new List<Row>();
+
+        foreach (var d in _desktops.List())
+        {
+            if (d.Id == _currentDesktop)
+                continue;
+
+            if (query.Length > 0 && FuzzyScore(d.DisplayName, query) < 0)
+                continue;
+
+            rows.Add(new Row
+            {
+                DesktopId = d.Id,
+                Index = d.Index,
+                Display = $"{d.Index + 1}.  {d.DisplayName}",
+                Count = CountOn(d.Id).ToString(),
+                Badge = d.Id == _state.PreviousDesktop ? "previous" : ""
+            });
+        }
+
+        if (query.Length > 0)
+        {
+            rows = rows.OrderByDescending(r => FuzzyScore(NameFromDisplay(r.Display), query)).ToList();
+
+            var exact = _desktops.List().Any(d =>
+                string.Equals(d.DisplayName, query, StringComparison.OrdinalIgnoreCase));
+
+            if (!exact)
+                rows.Add(new Row
+                {
+                    NewName = query,
+                    Index = int.MaxValue,
+                    Display = $"Create desktop  “{query}”",
+                    Badge = _config.InsertNewDesktopAfterCurrent ? "new  ·  after current" : "new"
+                });
+        }
+
+        Items.ItemsSource = rows;
+        Items.SelectedIndex = rows.Count > 0 ? 0 : -1;
+
+        if (rows.Count > 0)
+            Items.ScrollIntoView(rows[0]);
+    }
+
+    private void CommitSortTarget(bool follow)
+    {
+        if (_closing || Items.SelectedItem is not Row row)
+            return;
+
+        Guid target;
+
+        if (row.NewName is { } name)
+        {
+            if (!_desktops.CreateDesktop(name, _config.InsertNewDesktopAfterCurrent, out var created, out var error))
+            {
+                _reportError(error ?? "Could not create the desktop.");
+                return;
+            }
+
+            _state.RecordCreated(created);
+            _state.SnapshotNames(_desktops.List());
+            target = created;
+        }
+        else if (row.DesktopId is { } chosen)
+        {
+            target = chosen;
+        }
+        else
+        {
+            return;
+        }
+
+        var windows = _pending;
+        _pending = [];
+
+        if (follow)
+        {
+            MoveManyCore(windows, target);
+            SwitchAndClose(target);
+            return;
+        }
+
+        MoveMany(windows, target, _sortAnchor);
+    }
+
+
+    // -----------------------------------------------------------------------
     // sizing and placement
     // -----------------------------------------------------------------------
 
@@ -1508,13 +2677,16 @@ public partial class PaletteWindow : Window
         // Root is a two-row grid: the banner, then the list panel beside the preview.
         UpdateLayout();
 
-        var listChrome = Math.Max(MainPanel.ActualHeight - Items.ActualHeight, 0);
+        // Whichever of the two lists is showing is the one whose height is not chrome.
+        var showing = Tiles.Visibility == Visibility.Visible ? Tiles.ActualHeight : Items.ActualHeight;
+        var listChrome = Math.Max(MainPanel.ActualHeight - showing, 0);
 
         var chrome = Root.Margin.Top + Root.Margin.Bottom
                      + Banner.ActualHeight + Banner.Margin.Bottom
                      + listChrome;
 
         Items.MaxHeight = Math.Max(160, budget - chrome);
+        Tiles.MaxHeight = Items.MaxHeight;
 
         // Only the pass that runs against a window on screen is worth recording. The one in
         // the constructor measures a window that does not exist yet and reports zeroes.

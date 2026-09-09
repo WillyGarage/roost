@@ -74,9 +74,11 @@ public partial class HelpWindow : Window
         if (!anyHotkey)
             Note("No hotkeys are configured, so nothing will respond. Edit the config file.");
 
-        Note("Key codes follow your active keyboard layout. On Dvorak, \"H\" is the physical " +
-             "QWERTY-J key. Windows reserves many chords; run scripts\\probe-hotkeys.ps1 to " +
-             "find free ones rather than guessing.");
+        Note("The default is Win plus the key above Tab (`): two keys, left hand, in the same " +
+             "place on every keyboard layout. Letter chords follow the active layout instead " +
+             "(on Dvorak, \"H\" is the physical QWERTY-J key). Windows keeps Win+A, Win+Q, " +
+             "Win+S, Win+Z and Win+Tab for itself; run scripts\\probe-hotkeys.ps1 to find free " +
+             "chords rather than guessing.");
 
         // ---- palette -------------------------------------------------------
         Heading("Inside the palette");
@@ -120,6 +122,11 @@ public partial class HelpWindow : Window
         Row("F2", "Rename. The search box becomes the edit field, pre-filled");
         Row("Ctrl+↑  Ctrl+↓", "Move the desktop one position earlier or later, updating live");
         Row("Delete", "Delete. Asks where its windows should go first");
+        Row("F3", "Sort this desktop: walk every window on the desktop you are on and send each " +
+                  "where it belongs (see below)");
+        Row("F4", "Show it: bring the highlighted window up behind the palette without taking the " +
+                  "typing focus, and take its picture. For a minimized window on another desktop " +
+                  "this happens invisibly and just produces the picture");
 
         Note("Deleting never closes windows. It asks which desktop they should move to, " +
              "defaulting to the first one, and that list is filterable like any other. " +
@@ -131,6 +138,42 @@ public partial class HelpWindow : Window
              "desktop whenever the box has nothing selected and nothing to the right of the " +
              "caret, which is where the caret sits once you have typed a filter, and edits " +
              "the text otherwise.");
+
+        // ---- sort mode -----------------------------------------------------
+        Heading("Sort this desktop (F3)");
+
+        Note("For a pile of windows on one desktop, most often the first desktop after a " +
+             "restart. The list becomes a queue of the windows on the desktop you are standing " +
+             "on, each with where Roost thinks it belongs and why: blue for a plain record " +
+             "(\"last seen there\", \"was there before the restart\"), italic with a question " +
+             "mark for a guess, grey \"stays here\" for a window that has only ever lived here. " +
+             "Suggestions come from Roost's own record of where each window was; nothing is " +
+             "ever moved without a keystroke from you.");
+
+        Row("Enter", "Send the highlighted window to its suggestion, or ask where if it has none. " +
+                     "The next window lights up. With windows marked, sends all of them");
+        Row("Ctrl+Enter", "Pick another desktop for it (or for the marked ones). Typing a new name there creates it");
+        Row("↓", "Leave it here and move on");
+        Row("Ctrl+Space", "Mark or unmark the highlighted window. A bare Space does the same when the search box is empty");
+        Row("Ctrl+A", "Mark everything shown, or unmark everything if it all is. Type a filter first to mark by app");
+        Row("F4", "Show it behind the palette, and refresh its picture");
+        Row("Tab", "Flip between the list and a grid of pictures, Win+Tab style");
+        Row("Esc", "Back to the normal list");
+
+        Note("Pictures. Windows has no picture of a minimized window and gives one to nobody, so " +
+             "Roost takes its own: a window is photographed each time you leave it, and that " +
+             "picture is what you see once it is minimized, captioned with how old it is. A " +
+             "window Roost has never seen open says so, and F4 fetches one.");
+
+        Note("Browser tabs. A Chrome or Edge window's picture only shows the tab in front, so " +
+             "its other tabs are listed under the picture, the front one in bold, and the row " +
+             "shows the tab count. Roost asks the browser for them through Windows' " +
+             "accessibility interface, only for the windows it is showing.");
+
+        Note("After a restart, a few minutes after you sign in, a tray notice says how many " +
+             "windows on the current desktop probably belong elsewhere. Clicking it opens sort " +
+             "mode. Chrome puts its own windows back where they were; everything else lands on " +
+             "the first desktop, and that is the pile this is for.");
 
         // ---- config --------------------------------------------------------
         Heading("Config reference");

@@ -37,6 +37,7 @@ public sealed class WindowFaces
     public sealed record Face(
         string ProcessName,
         string AppName,
+        string? ExePath,
         Brush Accent,
         ImageSource? Icon);
 
@@ -59,6 +60,7 @@ public sealed class WindowFaces
         var face = new Face(
             identity.ProcessName,
             identity.AppName,
+            identity.ExePath,
             identity.Accent,
             IconOf(hWnd, identity));
 

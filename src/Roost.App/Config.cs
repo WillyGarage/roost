@@ -12,26 +12,25 @@ namespace Roost.App;
 public sealed class Config
 {
     // ---- hotkeys -----------------------------------------------------------
-    // Format: modifiers joined by '+' then a key, e.g. "Win+Ctrl+K".
+    // Format: modifiers joined by '+' then a key, e.g. "Win+Ctrl+K" or "Win+Backtick".
     // Recognised modifiers: Win, Ctrl, Alt, Shift. Empty string disables the hotkey.
     //
-    // Defaults sit in the Win+Ctrl family because that is already Windows' own
-    // virtual-desktop modifier prefix (Win+Ctrl+D, Win+Ctrl+F4, Win+Ctrl+arrows).
+    // The default is Win+` (the key above Tab): two keys, both under the left hand
+    // without moving it. Chosen 2026-09-09 after probing the far-left alternatives on this
+    // machine. Win+A, Win+Q, Win+S, Win+Z, Win+Tab and Win+1 are all held by Windows
+    // itself and RegisterHotKey refuses them; Win+` and Win+Esc were free. A two-modifier
+    // chord with no key (Shift+Win alone) would need a low-level keyboard hook, which this
+    // app deliberately does not install. The earlier default was Win+Ctrl+H, picked for a
+    // Dvorak right hand; it still works if set here.
     //
-    // The letters are chosen for a DVORAK layout: H and T are the right hand's index and
-    // middle fingers on the home row. Note that virtual-key codes follow the active
-    // keyboard layout, so "H" here means the key that types h in Dvorak, which is the
-    // physical QWERTY-J position. On a QWERTY layout these would land under the left
-    // hand instead, so change them if the layout changes.
-    //
-    // The obvious Win+Ctrl+M is NOT used: Windows reserves it for Magnifier settings.
-    // Also taken on this machine: Win+Ctrl+N/S/D/C/L/F/V. Run
-    // scripts\probe-hotkeys.ps1 to check a machine rather than guessing.
+    // Virtual-key codes follow the active keyboard layout for letters, so a letter chord
+    // moves with the layout. The backtick key is in the same place on Dvorak and QWERTY.
+    // Run scripts\probe-hotkeys.ps1 to check a machine rather than guessing.
 
-    /// <summary>Opens the palette to move the active window. Dvorak right index, home row.</summary>
-    public string MoveWindowHotkey { get; set; } = "Win+Ctrl+H";
+    /// <summary>Opens the palette with the active window ready to move. Win + the key above Tab.</summary>
+    public string MoveWindowHotkey { get; set; } = "Win+Backtick";
 
-    /// <summary>Opens the palette to switch desktops. Unbound by default: Win+Ctrl+H is the single entry point.</summary>
+    /// <summary>Opens the palette to switch desktops. Unbound by default: the move hotkey is the single entry point.</summary>
     public string SwitchDesktopHotkey { get; set; } = "";
 
     /// <summary>
@@ -73,6 +72,34 @@ public sealed class Config
     /// <summary>Show a tray balloon when an operation fails. Errors always reach the log.</summary>
     public bool ShowErrorNotifications { get; set; } = true;
 
+    // ---- remembering windows -------------------------------------------------
+
+    /// <summary>
+    /// Keep a record of every open window (app, title, size, desktop) and take a picture of a
+    /// window each time you leave it. The record is what lets "Sort this desktop" suggest
+    /// where a window belongs, and the pictures are what the palette shows for a minimized
+    /// window, which Windows otherwise has no picture of. Stored under %APPDATA%\Roost and
+    /// %LOCALAPPDATA%\Roost\pictures. Off means no suggestions and no pictures of minimized
+    /// windows; nothing else changes.
+    /// </summary>
+    public bool RememberWindows { get; set; } = true;
+
+    /// <summary>
+    /// After a restart, once the apps have had a few minutes to reopen, show a tray notice
+    /// saying how many windows on the current desktop probably belong elsewhere, with a
+    /// click to open "Sort this desktop". Nothing is ever moved automatically.
+    /// </summary>
+    public bool RestartNotice { get; set; } = true;
+
+    /// <summary>
+    /// For a Chrome or Edge window, list its tabs under the picture and show the tab count on
+    /// its row. Read through Windows UI Automation, which switches the browser into its
+    /// accessibility mode while it is being asked; the browser drops back out about 30
+    /// seconds after the palette closes. Turn this off if the browser ever feels slower
+    /// while Roost is open.
+    /// </summary>
+    public bool ShowBrowserTabs { get; set; } = true;
+
     // ---- persistence -------------------------------------------------------
 
     public static string Directory { get; } = Path.Combine(
@@ -109,20 +136,21 @@ public sealed class Config
     /// </summary>
     public static readonly (string Key, string Default, string[] Lines)[] Reference =
     [
-        ("MoveWindowHotkey", "Win+Ctrl+H",
+        ("MoveWindowHotkey", "Win+Backtick",
         [
             "The main hotkey. Opens the palette with the active window captured, so",
             "Ctrl+Enter and Alt+Enter can move it. Everything else is reachable from",
-            "there too: go to a desktop, create, rename, reorder, delete. Every key",
-            "is listed along the bottom of the palette.",
+            "there too: go to a desktop, create, rename, reorder, delete, sort. Every",
+            "key is listed along the bottom of the palette.",
+            "Default Win+Backtick is Win plus the key above Tab: two keys, left hand.",
             "Format: modifiers joined by '+' then a key, e.g. \"Win+Ctrl+H\".",
             "Modifiers: Win, Ctrl, Alt, Shift. At least one is required.",
-            "Keys: any letter or digit, F1-F24, Space, Enter, Tab, arrows,",
+            "Keys: any letter or digit, F1-F24, Space, Enter, Tab, Backtick, arrows,",
             "Insert, Delete, Home, End, PageUp, PageDown.",
             "Set to \"\" to disable.",
-            "NOTE: key codes follow the active keyboard layout. On Dvorak, \"H\" is",
-            "the physical QWERTY-J key. Windows reserves a lot of chords; run",
-            "scripts\\probe-hotkeys.ps1 to see what is actually free."
+            "NOTE: letter codes follow the active keyboard layout. On Dvorak, \"H\" is",
+            "the physical QWERTY-J key. Windows holds Win+A, Win+Q, Win+S, Win+Z and",
+            "Win+Tab for itself; run scripts\\probe-hotkeys.ps1 to see what is free."
         ]),
 
         ("SwitchDesktopHotkey", "\"\" (disabled)",
@@ -130,7 +158,7 @@ public sealed class Config
             "Opens the SAME palette, but without the move-related keys, since there is",
             "never a captured window to move. Enter already goes to the desktop from",
             "the main hotkey too, so this is a leaner view, not a different action.",
-            "Unbound by default: Win+Ctrl+H is the single entry point. Set a chord",
+            "Unbound by default: the move hotkey is the single entry point. Set a chord",
             "here if you want a second, leaner-looking way in."
         ]),
 
@@ -181,6 +209,34 @@ public sealed class Config
         [
             "Show a tray balloon when an operation fails.",
             "Failures are always written to the log regardless of this setting."
+        ]),
+
+        ("RememberWindows", "true",
+        [
+            "Keep a record of every open window (app, title, size, desktop) and take a",
+            "picture of a window each time you leave it. The record is where \"Sort this",
+            "desktop\" (F3) gets its suggestions, and the pictures are what the palette",
+            "shows for a minimized window, which Windows has no picture of.",
+            "Stored in windows.json next to this file and in",
+            "%LOCALAPPDATA%\\Roost\\pictures. Nothing is ever moved automatically.",
+            "false = no suggestions, no pictures of minimized windows."
+        ]),
+
+        ("RestartNotice", "true",
+        [
+            "After a restart, once apps have had a few minutes to reopen, show a tray",
+            "notice with how many windows on the current desktop probably belong",
+            "elsewhere. Clicking it opens Sort this desktop. Needs RememberWindows."
+        ]),
+
+        ("ShowBrowserTabs", "true",
+        [
+            "For a Chrome or Edge window, list its tabs under the picture and put the",
+            "tab count on its row. Read through Windows UI Automation, which switches",
+            "the browser into its accessibility mode while it is being asked; it drops",
+            "back out about 30 seconds after the asking stops.",
+            "false = titles and pictures only. Try this first if the browser ever feels",
+            "slower while Roost is open."
         ])
     ];
 
@@ -199,7 +255,10 @@ public sealed class Config
             [nameof(InsertNewDesktopAfterCurrent)] = InsertNewDesktopAfterCurrent,
             [nameof(RecentDestinationCount)] = RecentDestinationCount,
             [nameof(ShowWindowPreview)] = ShowWindowPreview,
-            [nameof(ShowErrorNotifications)] = ShowErrorNotifications
+            [nameof(ShowErrorNotifications)] = ShowErrorNotifications,
+            [nameof(RememberWindows)] = RememberWindows,
+            [nameof(RestartNotice)] = RestartNotice,
+            [nameof(ShowBrowserTabs)] = ShowBrowserTabs
         };
 
         var sb = new StringBuilder();
