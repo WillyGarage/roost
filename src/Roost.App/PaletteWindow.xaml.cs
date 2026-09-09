@@ -257,19 +257,11 @@ public partial class PaletteWindow : Window
     /// <summary>Which mosaic cell the right-arrow walk is on; -1 when the list has the arrows.</summary>
     private int _mosaicIndex = -1;
 
-    /// <summary>
-    /// Sort mode on a monitor too narrow for three panels: the grid takes the preview's place
-    /// and Tab swaps between them. On a wide monitor both show and this is ignored.
-    /// </summary>
-    private bool _gridView;
-
-    /// <summary>Sort-mode panel widths, decided with the rest of the layout. Grid zero means
-    /// the grid shares the preview's column.</summary>
+    /// <summary>Sort-mode panel widths, decided with the rest of the layout.</summary>
     private double _sortMainWidth, _sortPreviewWidth, _sortGridWidth;
 
-    /// <summary>Width of one tile in the grid, from the grid panel's width.</summary>
+    /// <summary>Width of one tile in the grid, chosen per queue so the whole pile fits.</summary>
     private double _tileWidth = 128;
-    private int _tileColumns = 4;
 
     /// <summary>Grid pictures per window, so a rebuilt row gets its picture back at once.</summary>
     private readonly Dictionary<IntPtr, ImageSource?> _tiles = [];
@@ -518,6 +510,7 @@ public partial class PaletteWindow : Window
         keys.Add("Delete  delete");
         keys.Add("F3  sort this desktop");
         keys.Add("F4  show it");
+        keys.Add("→  into the desktop's pictures");
         keys.Add("type a new name  create");
         keys.Add("Esc  cancel");
 
@@ -935,24 +928,14 @@ public partial class PaletteWindow : Window
             ? Math.Min(900, spare)
             : 0;
 
-        // Sort mode gets the whole monitor: the queue, a big preview of the highlighted
-        // window with its tabs, and the pile as pictures. A pile of sixty is a lot to look at
-        // and there is no reason to look at it through a letterbox. Below about 1500 units
-        // there is no room for three panels, so the grid shares the preview's column.
-        _sortMainWidth = Math.Max(340, Math.Min(640, available * 0.34));
+        // Sort mode gets the whole monitor: a thin queue on the left and the pile as pictures
+        // across everything else, sized so the whole pile is on screen at once. The tiles are
+        // the preview, so there is no separate one; the highlighted window's browser tabs go
+        // under the grid instead. The destination chooser keeps a preview for its desktop rows.
+        _sortMainWidth = Math.Max(340, Math.Min(460, available * 0.26));
         var rest = available - _sortMainWidth - PanelGap;
-        _sortPreviewWidth = _config.ShowWindowPreview ? Math.Max(MinPreviewWidth, Math.Min(620, rest * 0.42)) : 0;
-        _sortGridWidth = rest - _sortPreviewWidth - PanelGap;
-
-        if (_sortGridWidth < 460)
-        {
-            _sortGridWidth = 0;
-            _sortPreviewWidth = Math.Max(MinPreviewWidth, rest);
-        }
-
-        var gridWidth = _sortGridWidth > 0 ? _sortGridWidth : _sortPreviewWidth;
-        _tileColumns = Math.Max(2, (int)Math.Floor((gridWidth - 12) / 250));
-        _tileWidth = Math.Floor((gridWidth - 12) / _tileColumns) - 18;
+        _sortPreviewWidth = _config.ShowWindowPreview ? Math.Max(MinPreviewWidth, Math.Min(620, rest * 0.5)) : 0;
+        _sortGridWidth = rest;
 
         ApplyLayout();
     }
@@ -967,15 +950,11 @@ public partial class PaletteWindow : Window
         var sorting = _stage is Stage.Sort or Stage.SortChooseTarget;
 
         var main = sorting ? _sortMainWidth : _mainWidth;
-        var preview = sorting ? _sortPreviewWidth : _previewWidth;
-        var grid = sorting ? _sortGridWidth : 0;
+        var preview = _stage == Stage.SortChooseTarget ? _sortPreviewWidth : sorting ? 0 : _previewWidth;
+        var grid = _stage == Stage.Sort ? _sortGridWidth : 0;
 
-        // Narrow monitor: the grid borrows the preview's column.
-        var gridShowing = _stage == Stage.Sort && (grid > 0 || _gridView);
-        var previewShowing = preview > 0 && !(gridShowing && grid == 0);
-
-        if (gridShowing && grid == 0)
-            grid = preview;
+        var gridShowing = grid > 0;
+        var previewShowing = preview > 0;
 
         Banner.Width = main;
         MainPanel.Width = main;
@@ -1069,6 +1048,12 @@ public partial class PaletteWindow : Window
                 when row is { IsWindow: false, DesktopId: { } d } && CountOn(d) > 0 => d,
             _ => null
         };
+
+        if (_stage == Stage.Sort)
+        {
+            UpdateGridTabs(row, generation);
+            return;
+        }
 
         var wanted = PreviewPanel.Visibility == Visibility.Visible
                      && (window != IntPtr.Zero || desktop is not null);
@@ -1184,6 +1169,87 @@ public partial class PaletteWindow : Window
                     _tabs[hWnd] = tabs;
                     RefreshDetail(hWnd);
                     RenderTabs(tabs, generation);
+                }
+            });
+        });
+    }
+
+    /// <summary>
+    /// Sort mode: the highlighted window's tabs under the grid, and its tile picture if the
+    /// grid pass could not get one (minimized, never seen open). Both may need the window
+    /// restored without activation for a moment; that happens once, on a worker.
+    /// </summary>
+    private void UpdateGridTabs(Row? row, int generation)
+    {
+        if (row is not { IsWindow: true })
+        {
+            GridTabs.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var hWnd = row.WindowHandle;
+        var browser = _config.ShowBrowserTabs && row.Face is { } face && BrowserTabs.IsBrowser(face.ProcessName);
+        var tabsKnown = _tabs.TryGetValue(hWnd, out var known) && known is { Count: > 0 };
+
+        if (browser && tabsKnown)
+            RenderTabs(known, generation);
+        else
+            GridTabs.Visibility = Visibility.Collapsed;
+
+        var wantTabs = browser && !tabsKnown && !_tabsInFlight.Contains(hWnd);
+        var wantPicture = row.Tile is null && _tiles.ContainsKey(hWnd) && Native.IsIconic(hWnd);
+
+        if (!wantTabs && !wantPicture)
+            return;
+
+        if (wantTabs)
+            _tabsInFlight.Add(hWnd);
+
+        var process = row.Face?.ProcessName ?? "";
+        var record = _ledger?.Of(hWnd);
+        var width = (int)(_tileWidth * 2.2);
+
+        Task.Run(() =>
+        {
+            IReadOnlyList<BrowserTabs.Tab>? tabs = wantTabs ? BrowserTabs.Read(hWnd, process) : null;
+            ImageSource? image = null;
+
+            if (Native.IsWindow(hWnd) && (wantPicture || (wantTabs && tabs is not { Count: > 0 })))
+            {
+                WhileRestored(hWnd, putBack: true, () =>
+                {
+                    if (wantPicture && CaptureWithRetries(hWnd, width) is { } got)
+                    {
+                        image = got;
+                        if (record is not null)
+                        {
+                            PictureStore.Capture(hWnd, record);
+                            _ledger?.MarkDirty();
+                        }
+                    }
+
+                    if (wantTabs && tabs is not { Count: > 0 })
+                        tabs = BrowserTabs.Read(hWnd, process);
+                });
+            }
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (wantTabs)
+                {
+                    _tabsInFlight.Remove(hWnd);
+                    _tabs[hWnd] = tabs;
+                    RefreshDetail(hWnd);
+                    RenderTabs(tabs, generation);
+                }
+
+                if (image is not null)
+                {
+                    _tiles[hWnd] = image;
+                    if (Items.ItemsSource is IEnumerable<Row> rows)
+                        foreach (var r in rows)
+                            if (r.WindowHandle == hWnd)
+                                r.Tile = image;
                 }
             });
         });
@@ -1353,12 +1419,30 @@ public partial class PaletteWindow : Window
         if (tabs is null || tabs.Count == 0)
         {
             TabsPanel.Visibility = Visibility.Collapsed;
+            GridTabs.Visibility = Visibility.Collapsed;
             return;
         }
 
         var text = (Brush)FindResource("TextBrush");
         var dim = (Brush)FindResource("DimBrush");
         var accent = (Brush)FindResource("AccentBrush");
+
+        // Under the grid: one wrapped line, the front tab bold, so it costs the grid as
+        // little height as possible.
+        GridTabsText.Inlines.Clear();
+        GridTabsText.Inlines.Add(new System.Windows.Documents.Run($"{tabs.Count} tab{(tabs.Count == 1 ? "" : "s")}:  ") { Foreground = dim });
+        for (var i = 0; i < tabs.Count; i++)
+        {
+            if (i > 0)
+                GridTabsText.Inlines.Add(new System.Windows.Documents.Run("   ·   ") { Foreground = dim });
+
+            GridTabsText.Inlines.Add(new System.Windows.Documents.Run(tabs[i].Title)
+            {
+                Foreground = tabs[i].Active ? text : dim,
+                FontWeight = tabs[i].Active ? FontWeights.SemiBold : FontWeights.Normal
+            });
+        }
+        GridTabs.Visibility = _stage == Stage.Sort ? Visibility.Visible : Visibility.Collapsed;
 
         TabsHeader.Text = tabs.Count == 1 ? "1 tab" : $"{tabs.Count} tabs";
         Tabs.ItemsSource = tabs.Select(t => new TabLine
@@ -1682,6 +1766,13 @@ public partial class PaletteWindow : Window
         {
             e.Handled = true;
 
+            // Inside the desktop mosaic, Esc steps back to the list rather than closing.
+            if (_mosaicIndex >= 0 && _stage == Stage.Main && Mosaic.ItemsSource is List<MosaicCell> cells)
+            {
+                SelectMosaic(cells, -1);
+                return;
+            }
+
             switch (_stage)
             {
                 case Stage.Main:
@@ -1702,6 +1793,29 @@ public partial class PaletteWindow : Window
                     break;
             }
 
+            return;
+        }
+
+        // Inside the desktop mosaic (entered with →), the arrows walk its two columns and
+        // Esc or ← past the first cell hand them back to the list.
+        if (_mosaicIndex >= 0 && _stage == Stage.Main && Mosaic.ItemsSource is List<MosaicCell> walk
+            && key is Key.Up or Key.Down or Key.Left or Key.Right or Key.Escape && !ctrl)
+        {
+            e.Handled = true;
+
+            var next = key switch
+            {
+                Key.Up => _mosaicIndex - 2,
+                Key.Down => _mosaicIndex + 2,
+                Key.Left => _mosaicIndex - 1,
+                Key.Right => _mosaicIndex + 1,
+                _ => -1
+            };
+
+            if (next >= walk.Count)
+                next = _mosaicIndex; // nothing below or to the right
+
+            SelectMosaic(walk, next < 0 && key != Key.Left && key != Key.Escape ? _mosaicIndex : next);
             return;
         }
 
@@ -1796,10 +1910,7 @@ public partial class PaletteWindow : Window
                 SelectMosaic(cells, Math.Min(_mosaicIndex + 1, cells.Count - 1));
                 break;
 
-            case Key.Left when _mosaicIndex >= 0 && Mosaic.ItemsSource is List<MosaicCell> back:
-                e.Handled = true;
-                SelectMosaic(back, _mosaicIndex - 1);
-                break;
+
 
             case Key.F4 when Items.SelectedItem is Row { IsWindow: true } shown:
                 e.Handled = true;
@@ -2328,8 +2439,7 @@ public partial class PaletteWindow : Window
             "F4  show it",
             "Ctrl+Space  mark",
             "Ctrl+A  mark all shown",
-            _sortGridWidth > 0 ? "" : _gridView ? "Tab  preview" : "Tab  pictures",
-            "Esc  back").Replace("            ", "      ");
+            "Esc  back");
 
         PrepareHeight();
         ApplySortFilter(Query.Text, select);
@@ -2384,6 +2494,8 @@ public partial class PaletteWindow : Window
             var here = NameOf(current);
             var handles = _windowsByDesktop.TryGetValue(current, out var list) ? list : [];
             var z = 0;
+
+            SizeTiles(handles.Count);
 
             foreach (var hWnd in handles)
             {
@@ -2537,10 +2649,39 @@ public partial class PaletteWindow : Window
                 ShowIt(row.WindowHandle);
                 break;
 
-            case Key.Tab when _sortGridWidth == 0:
-                e.Handled = true;
-                _gridView = !_gridView;
-                ShowSortStage(preserveQuery: true);
+        }
+    }
+
+    /// <summary>
+    /// Picks a tile size so that <paramref name="count"/> tiles fit in the grid panel at once,
+    /// which is the point of the grid: the whole pile in view. Widest tiles that fit, from
+    /// three across on a laptop to as many as it takes on a 4K panel; never narrower than a
+    /// title is readable at.
+    /// </summary>
+    private void SizeTiles(int count)
+    {
+        const double perTileChrome = 18;   // ListBoxItem padding and margin, both sides
+        const double textLines = 48;       // title, app, suggestion beneath the picture
+        const double minTile = 110;
+
+        var width = Math.Max(GridPanel.Width - 12, 200);
+        var ceiling = Tiles.MaxHeight > 0 && !double.IsInfinity(Tiles.MaxHeight) ? Tiles.MaxHeight : Items.MaxHeight;
+        var height = Math.Max(ceiling, 300);
+
+        _tileWidth = minTile;
+
+        for (var columns = 3; columns <= 12; columns++)
+        {
+            var tile = Math.Floor(width / columns) - perTileChrome;
+            if (tile < minTile)
+                break;
+
+            var rows = Math.Ceiling(Math.Max(count, 1) / (double)columns);
+            var needed = rows * (Math.Round(tile * 0.62) + textLines + perTileChrome);
+
+            _tileWidth = tile;
+
+            if (needed <= height)
                 break;
         }
     }

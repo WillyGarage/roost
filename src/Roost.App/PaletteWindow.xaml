@@ -489,6 +489,22 @@
                      its selection both ways, so nothing is computed twice and the keys need no
                      second set of handlers. On a monitor without room for three panels it takes
                      the preview's place and Tab swaps between them. -->
+            <DockPanel LastChildFill="True">
+                <!-- The highlighted window's browser tabs, under the grid: the grid is the
+                     picture, so the one thing a tile cannot show is what else is in it. -->
+                <Border x:Name="GridTabs"
+                        DockPanel.Dock="Bottom"
+                        Margin="12,0,12,10"
+                        Padding="0,8,0,0"
+                        BorderThickness="0,1,0,0"
+                        BorderBrush="{StaticResource EdgeBrush}"
+                        Visibility="Collapsed">
+                    <TextBlock x:Name="GridTabsText"
+                               FontSize="12"
+                               LineHeight="18"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource DimBrush}"/>
+                </Border>
                 <ListBox x:Name="Tiles"
                          Margin="6"
                          Background="Transparent"
@@ -549,6 +565,7 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
+            </DockPanel>
         </Border>
     </Grid>
 </Window>
