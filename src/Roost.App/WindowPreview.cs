@@ -85,12 +85,66 @@ public static class WindowPreview
     /// untouched, so "did anything get drawn" has to be answered by looking. Sampling a grid
     /// rather than every pixel keeps this cheap on a 4K window.
     /// </summary>
-    private static bool IsBlank(Bitmap bitmap)
+    private static bool IsBlank(Bitmap bitmap) => Spread(bitmap, 0.0) < 12;
+
+    /// <summary>
+    /// Whether the picture's body, below the title bar and toolbars, has anything in it. A
+    /// Chromium window whose tab was put to sleep, or an Electron window that stopped
+    /// painting while covered, draws its frame and a flat white page. That is a frame worth
+    /// keeping only if nothing better comes; callers that can wait use this to decide to.
+    /// </summary>
+    public static bool HasBlankBody(ImageSource? image)
+    {
+        if (image is not BitmapSource source)
+            return true;
+
+        try
+        {
+            // Sample the lower 70% of the picture on a 12x12 grid straight from the pixels.
+            var w = source.PixelWidth;
+            var h = source.PixelHeight;
+            var top = (int)(h * 0.3);
+            var stride = w * 4;
+            var pixels = new byte[stride * h];
+            source.CopyPixels(pixels, stride, 0);
+
+            int min = 255, max = 0;
+            for (var y = 1; y < 12; y++)
+            {
+                for (var x = 1; x < 12; x++)
+                {
+                    var px = (top + (h - top) * y / 12) * stride + (w * x / 12) * 4;
+                    for (var c = 0; c < 3; c++)
+                    {
+                        min = Math.Min(min, pixels[px + c]);
+                        max = Math.Max(max, pixels[px + c]);
+                    }
+                }
+            }
+
+            return max - min < 12;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The colour range across a 12x12 sample of the bitmap, from <paramref name="fromFraction"/>
+    /// of its height down. Zero means one flat colour: the picture of an app that has stopped
+    /// painting (occluded Electron window, sleeping Chrome tab) is its white background and
+    /// nothing else, handed back by PrintWindow with no error. Seen on Obsidian windows in
+    /// the Comm mosaic, 2026-09-09. A real window has a title bar, a toolbar, text: something
+    /// that differs across the grid. A genuinely empty white window gets no preview, no loss.
+    /// </summary>
+    private static int Spread(Bitmap bitmap, double fromFraction)
     {
         const int steps = 12;
 
+        var top = (int)(bitmap.Height * fromFraction);
         var anyInk = false;
-        int minR = 255, minG = 255, minB = 255, maxR = 0, maxG = 0, maxB = 0;
+        int min = 255, max = 0;
 
         for (var y = 1; y < steps; y++)
         {
@@ -98,28 +152,17 @@ public static class WindowPreview
             {
                 var pixel = bitmap.GetPixel(
                     bitmap.Width * x / steps,
-                    bitmap.Height * y / steps);
+                    top + (bitmap.Height - top) * y / steps);
 
                 if (pixel.A > 8 && (pixel.R > 8 || pixel.G > 8 || pixel.B > 8))
                     anyInk = true;
 
-                minR = Math.Min(minR, pixel.R); maxR = Math.Max(maxR, pixel.R);
-                minG = Math.Min(minG, pixel.G); maxG = Math.Max(maxG, pixel.G);
-                minB = Math.Min(minB, pixel.B); maxB = Math.Max(maxB, pixel.B);
+                min = Math.Min(min, Math.Min(pixel.R, Math.Min(pixel.G, pixel.B)));
+                max = Math.Max(max, Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)));
             }
         }
 
-        if (!anyInk)
-            return true;
-
-        // A frame that is one flat colour edge to edge is the other way an app declines:
-        // an Electron or Chromium window that has stopped painting (occluded for a while, tab
-        // put to sleep) hands PrintWindow its white background and nothing else. Seen on
-        // Obsidian windows in the mosaic, 2026-09-09. A real window has a title bar, a
-        // toolbar, text: something that differs across a 12x12 sample. The cost is that a
-        // genuinely empty white window gets no preview, which is no loss.
-        var spread = Math.Max(maxR - minR, Math.Max(maxG - minG, maxB - minB));
-        return spread < 12;
+        return anyInk ? max - min : 0;
     }
 
     private static ImageSource ToImageSource(Bitmap bitmap, int maxWidth)

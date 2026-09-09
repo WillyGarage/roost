@@ -141,6 +141,15 @@
                                Foreground="#FF5F6470"
                                IsHitTestVisible="False"
                                Visibility="Collapsed"/>
+                    <!-- Sort mode: what Enter will do with the typed text, at the right of the
+                         box: "Enter → Med", or "Enter → create ...". -->
+                    <TextBlock x:Name="QueryEcho"
+                               Margin="8,0,12,0"
+                               FontSize="12"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"
+                               Foreground="{StaticResource AccentBrush}"/>
                     <TextBox x:Name="Query"
                              Padding="8,7"
                              FontSize="17"

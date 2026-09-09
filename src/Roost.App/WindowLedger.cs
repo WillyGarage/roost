@@ -395,7 +395,8 @@ public static class PictureStore
     {
         try
         {
-            if (WindowPreview.Capture(hWnd, CaptureWidth) is not BitmapSource image)
+            if (WindowPreview.Capture(hWnd, CaptureWidth) is not BitmapSource image
+                || WindowPreview.HasBlankBody(image))
                 return false;
 
             System.IO.Directory.CreateDirectory(Directory);
@@ -436,6 +437,16 @@ public static class PictureStore
             image.UriSource = new Uri(path);
             image.EndInit();
             image.Freeze();
+
+            // A stored frame with nothing in its body was taken from an app that had stopped
+            // painting. Better no picture than a white one; forget it so it gets retaken.
+            if (WindowPreview.HasBlankBody(image))
+            {
+                record.Pictured = null;
+                File.Delete(path);
+                return null;
+            }
+
             return image;
         }
         catch (Exception ex)

@@ -239,6 +239,13 @@ public partial class PaletteWindow : Window
     /// <summary>Windows waiting for a destination in the SortChooseTarget stage.</summary>
     private List<IntPtr> _pending = [];
 
+    /// <summary>
+    /// Sort mode: what the search box says right now, resolved to a desktop. Typing in the
+    /// queue names a destination, not a filter: arrow to a window, type a few letters, Enter.
+    /// Null with text in the box means "create a desktop with this name".
+    /// </summary>
+    private Guid? _typedTarget;
+
     /// <summary>The sort queue as last drawn, so "the next window after this one" can be
     /// answered after the list has been rebuilt or replaced by the destination chooser.</summary>
     private List<Row> _sortRows = [];
@@ -478,6 +485,7 @@ public partial class PaletteWindow : Window
         _stage = Stage.Main;
 
         Query.Visibility = Visibility.Visible;
+        QueryEcho.Text = "";
         ApplyLayout();
 
         if (!preserveQuery)
@@ -1310,18 +1318,29 @@ public partial class PaletteWindow : Window
         }
     }
 
-    /// <summary>A window that has been asleep needs a moment to draw; ask a few times.</summary>
+    /// <summary>
+    /// A window that has been asleep needs a moment to draw, and a Chrome tab that was put to
+    /// sleep needs a couple of seconds to reload: the frame comes first and the page follows.
+    /// Ask a few times, and take a frame with a blank body only when nothing better arrived.
+    /// </summary>
     private static ImageSource? CaptureWithRetries(IntPtr hWnd, int width)
     {
-        for (var attempt = 0; attempt < 4; attempt++)
+        ImageSource? frameOnly = null;
+
+        for (var attempt = 0; attempt < 6; attempt++)
         {
             if (WindowPreview.Capture(hWnd, width) is { } image)
-                return image;
+            {
+                if (!WindowPreview.HasBlankBody(image))
+                    return image;
 
-            Thread.Sleep(400);
+                frameOnly = image;
+            }
+
+            Thread.Sleep(attempt < 2 ? 300 : 500);
         }
 
-        return null;
+        return frameOnly;
     }
 
     /// <summary>
@@ -1707,7 +1726,7 @@ public partial class PaletteWindow : Window
                 break;
 
             case Stage.Sort:
-                ApplySortFilter(Query.Text);
+                UpdateTypedTarget();
                 break;
 
             case Stage.SortChooseTarget:
@@ -2441,14 +2460,17 @@ public partial class PaletteWindow : Window
         HeaderText.Text = SortHeader();
 
         FooterText.Text = string.Join("      ",
+            "type a desktop, Enter  send it there",
             "Enter  send to the suggestion",
-            "Ctrl+Enter  pick another desktop",
+            "Ctrl+Enter  pick from a list",
             "↓  leave it here, next",
             "F4  show it",
             "Ctrl+Space  mark",
-            "Ctrl+A  mark all shown",
+            "Ctrl+A  mark all",
             "Delete  close it",
             "Esc  back");
+
+        UpdateTypedTarget();
 
         PrepareHeight();
         ApplySortFilter(Query.Text, select);
@@ -2485,8 +2507,9 @@ public partial class PaletteWindow : Window
     /// </summary>
     private void ApplySortFilter(string query, IntPtr select = default)
     {
-        query = query.Trim();
-        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // Typing in sort mode names a destination (see UpdateTypedTarget), so the queue is
+        // never filtered: the whole pile stays in view and Ctrl+A means all of it.
+        var terms = Array.Empty<string>();
 
         // Which window to leave highlighted: the one asked for (the row after a sent one),
         // else the one already highlighted, else the top.
@@ -2623,6 +2646,38 @@ public partial class PaletteWindow : Window
         UpdateHint();
     }
 
+    /// <summary>
+    /// Resolves the typed text to a desktop (best fuzzy match, the current one excluded) and
+    /// says so at the right of the box, so Enter never sends somewhere unannounced.
+    /// </summary>
+    private void UpdateTypedTarget()
+    {
+        var query = Query.Text.Trim();
+        _typedTarget = null;
+
+        if (query.Length == 0)
+        {
+            QueryEcho.Text = "";
+            UpdateHint();
+            return;
+        }
+
+        var best = _desktops.List()
+            .Where(d => d.Id != _currentDesktop)
+            .Select(d => (d, score: FuzzyScore(d.DisplayName, query)))
+            .Where(x => x.score >= 0)
+            .OrderByDescending(x => x.score)
+            .FirstOrDefault();
+
+        _typedTarget = best.d?.Id;
+
+        QueryEcho.Text = best.d is not null
+            ? $"Enter  →  {best.d.DisplayName}"
+            : $"Enter  →  create  “{query}”";
+
+        UpdateHint();
+    }
+
     private void OnSortKey(KeyEventArgs e, Key key, bool ctrl, bool alt)
     {
         var row = Items.SelectedItem as Row;
@@ -2633,6 +2688,13 @@ public partial class PaletteWindow : Window
                 e.Handled = true;
                 if (Chosen(row) is { Count: > 0 } toPlace)
                     ShowSortTargetStage(toPlace);
+                break;
+
+            // Something typed: that is the destination, for the highlighted window or the
+            // marked ones. The box clears afterwards so the next Enter is a considered one.
+            case Key.Enter when Query.Text.Trim().Length > 0:
+                e.Handled = true;
+                SendTyped(row);
                 break;
 
             case Key.Enter:
@@ -2789,6 +2851,37 @@ public partial class PaletteWindow : Window
         ApplySortFilter(Query.Text, next);
     }
 
+    /// <summary>Enter with a destination typed: send there, creating the desktop if need be.</summary>
+    private void SendTyped(Row? row)
+    {
+        var windows = Chosen(row);
+        if (windows.Count == 0)
+            return;
+
+        Guid target;
+
+        if (_typedTarget is { } known)
+        {
+            target = known;
+        }
+        else
+        {
+            var name = Query.Text.Trim();
+
+            if (!_desktops.CreateDesktop(name, _config.InsertNewDesktopAfterCurrent, out var created, out var error))
+            {
+                _reportError(error ?? "Could not create the desktop.");
+                return;
+            }
+
+            _state.RecordCreated(created);
+            _state.SnapshotNames(_desktops.List());
+            target = created;
+        }
+
+        MoveMany(windows, target, row?.WindowHandle ?? IntPtr.Zero, keepQuery: false);
+    }
+
     /// <summary>The windows an action applies to: the marked ones if any, else the highlighted one.</summary>
     private List<IntPtr> Chosen(Row? row)
     {
@@ -2883,14 +2976,14 @@ public partial class PaletteWindow : Window
     /// foreground, so nothing switches. Then re-reads and redraws the queue with the
     /// selection on the row that slid into the sent one's place.
     /// </summary>
-    private void MoveMany(List<IntPtr> windows, Guid target, IntPtr anchor)
+    private void MoveMany(List<IntPtr> windows, Guid target, IntPtr anchor, bool keepQuery = false)
     {
         var next = NextInQueue(anchor, windows);
 
         MoveManyCore(windows, target);
 
         LoadDesktops();
-        ShowSortStage(preserveQuery: true, select: next);
+        ShowSortStage(preserveQuery: keepQuery, select: next);
     }
 
     private int MoveManyCore(List<IntPtr> windows, Guid target)
@@ -2935,6 +3028,7 @@ public partial class PaletteWindow : Window
         _stage = Stage.SortChooseTarget;
         _pending = windows;
         _sortAnchor = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+        QueryEcho.Text = "";
         ApplyLayout();
 
         HeaderText.Text = windows.Count == 1
