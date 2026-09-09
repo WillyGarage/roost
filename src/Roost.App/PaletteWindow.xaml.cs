@@ -1105,7 +1105,7 @@ public partial class PaletteWindow : Window
     {
         Mosaic.Visibility = Visibility.Collapsed;
 
-        var browser = _config.ShowBrowserTabs && row.Face is { } face && BrowserTabs.IsBrowser(face.ProcessName);
+        var browser = _config.ShowBrowserTabs && row.Face is { } face && WindowTabs.Supports(face.ProcessName);
         var tabsKnown = _tabs.TryGetValue(hWnd, out var knownTabs) && knownTabs is { Count: > 0 };
 
         if (browser && tabsKnown)
@@ -1141,7 +1141,7 @@ public partial class PaletteWindow : Window
         Task.Run(() =>
         {
             var picture = TakePicture(hWnd, capture, record, minimized);
-            var tabs = fetchTabs ? BrowserTabs.Read(hWnd, process) : null;
+            var tabs = fetchTabs ? WindowTabs.Read(hWnd, process) : null;
 
             // A minimized window may have neither a picture to give nor, for Chrome, a tab
             // strip to read: Chromium does not build the strip's accessibility tree for a
@@ -1150,7 +1150,8 @@ public partial class PaletteWindow : Window
             // appearance behind the palette on this one. Bill asked for the picture to be
             // fetched rather than a blank box; the tabs ride along on the same restore.
             var needRestore = minimized && Native.IsWindow(hWnd)
-                              && (picture.Image is null || (fetchTabs && tabs is not { Count: > 0 }));
+                              && (picture.Image is null
+                                  || (fetchTabs && tabs is not { Count: > 0 } && WindowTabs.NeedsWindowShowing(process)));
 
             if (needRestore)
             {
@@ -1168,7 +1169,7 @@ public partial class PaletteWindow : Window
                     }
 
                     if (fetchTabs && tabs is not { Count: > 0 })
-                        tabs = BrowserTabs.Read(hWnd, process);
+                        tabs = WindowTabs.Read(hWnd, process);
                 });
 
                 Log.Info($"fetched for 0x{hWnd:X}: picture={picture.Image is not null} tabs={tabs?.Count ?? 0}");
@@ -1204,7 +1205,7 @@ public partial class PaletteWindow : Window
         }
 
         var hWnd = row.WindowHandle;
-        var browser = _config.ShowBrowserTabs && row.Face is { } face && BrowserTabs.IsBrowser(face.ProcessName);
+        var browser = _config.ShowBrowserTabs && row.Face is { } face && WindowTabs.Supports(face.ProcessName);
         var tabsKnown = _tabs.TryGetValue(hWnd, out var known) && known is { Count: > 0 };
 
         if (browser && tabsKnown)
@@ -1227,10 +1228,11 @@ public partial class PaletteWindow : Window
 
         Task.Run(() =>
         {
-            IReadOnlyList<BrowserTabs.Tab>? tabs = wantTabs ? BrowserTabs.Read(hWnd, process) : null;
+            IReadOnlyList<BrowserTabs.Tab>? tabs = wantTabs ? WindowTabs.Read(hWnd, process) : null;
             ImageSource? image = null;
 
-            if (Native.IsWindow(hWnd) && (wantPicture || (wantTabs && tabs is not { Count: > 0 })))
+            if (Native.IsWindow(hWnd)
+                && (wantPicture || (wantTabs && tabs is not { Count: > 0 } && WindowTabs.NeedsWindowShowing(process))))
             {
                 WhileRestored(hWnd, putBack: true, () =>
                 {
@@ -1245,7 +1247,7 @@ public partial class PaletteWindow : Window
                     }
 
                     if (wantTabs && tabs is not { Count: > 0 })
-                        tabs = BrowserTabs.Read(hWnd, process);
+                        tabs = WindowTabs.Read(hWnd, process);
                 });
             }
 
@@ -1277,10 +1279,10 @@ public partial class PaletteWindow : Window
     {
         Task.Run(() =>
         {
-            var tabs = BrowserTabs.Read(hWnd, face.ProcessName);
+            var tabs = WindowTabs.Read(hWnd, face.ProcessName);
 
-            if (tabs is not { Count: > 0 } && Native.IsIconic(hWnd))
-                WhileRestored(hWnd, putBack: true, () => tabs = BrowserTabs.Read(hWnd, face.ProcessName));
+            if (tabs is not { Count: > 0 } && Native.IsIconic(hWnd) && WindowTabs.NeedsWindowShowing(face.ProcessName))
+                WhileRestored(hWnd, putBack: true, () => tabs = WindowTabs.Read(hWnd, face.ProcessName));
 
             Dispatcher.BeginInvoke(() =>
             {
@@ -1426,7 +1428,7 @@ public partial class PaletteWindow : Window
 
         Task.Run(() =>
         {
-            var tabs = BrowserTabs.Read(hWnd, face.ProcessName);
+            var tabs = WindowTabs.Read(hWnd, face.ProcessName);
 
             Dispatcher.BeginInvoke(() =>
             {
@@ -2638,7 +2640,7 @@ public partial class PaletteWindow : Window
         {
             foreach (var row in rows)
             {
-                if (row.Face is { } face && BrowserTabs.IsBrowser(face.ProcessName))
+                if (row.Face is { } face && WindowTabs.Supports(face.ProcessName))
                     FetchTabs(row.WindowHandle, face);
             }
         }
