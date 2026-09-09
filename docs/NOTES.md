@@ -540,6 +540,35 @@ photographs every drawing window on a desktop about a second after you arrive on
 window that failed alone for two hours. The stored picture is what the palette shows for
 anything that will not draw, with a caption that says so.
 
+## What the first end-to-end run of sort mode found, 2026-09-09
+
+`scripts\sort-mode.ps1` drives the published exe through create-desktop, F3, filter, the
+picker, marking, typed destinations, F3 on a highlighted desktop, Delete, and a desktop
+switch, and reads the palette back through UI Automation (WPF exposes every TextBlock, so
+headers, echoes and rows can be asserted, not guessed). Three product bugs came out of it,
+none of which hand testing had shown:
+
+- **Esc after sorting dragged the view to wherever the last window went.** `Cancel` handed
+  the foreground back to the captured window, which sort mode had just moved. Same trap as
+  the 2026-08-06 move-and-stay note, reached from a new direction. `Cancel` now anchors on
+  the current desktop unless the captured window is still on it.
+- **F3 straight after opening sorted the wrong desktop.** The top row on an empty query is
+  the desktop you came *from*; "sort the highlighted desktop" therefore has to mean "the
+  one you picked", i.e. only when you typed or arrowed.
+- **A desktop switch that produces no foreground change** (to an empty desktop, or from a
+  script) never reached the foreground hook, so arrival photographs did not happen. The
+  current desktop is polled once a second instead.
+
+Harness lessons, expensive enough to write down: Notepad on Windows 11 is single-instance
+and hands a test the user's own window (this closed one with unsaved work; Notepad's
+session restore brought it back). Every console, including `-WindowStyle Hidden`
+PowerShell, is hosted by Windows Terminal, which puts a new window beside the last one,
+possibly on another desktop, and activates it. `wscript` message boxes are the scratch
+windows that behave. `FindWindow` from PowerShell does not find the palette (a null class
+marshals as an empty string); enumerate by class `HwndWrapper[Roost;*` instead. `$home` is a
+PowerShell automatic variable. The test refuses to press Enter or Delete unless the filtered
+queue reads as exactly the scratch windows it created.
+
 ## Reading a browser's tabs through UI Automation, 2026-09-09
 
 `AutomationElement.FromHandle(hwnd).FindAll(Descendants, ControlType.TabItem)` returns

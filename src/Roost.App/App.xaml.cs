@@ -41,6 +41,7 @@ public partial class App : Application
     private Guid? _lastDesktop;
     private DispatcherTimer? _sweep;
     private DispatcherTimer? _arrival;
+    private DispatcherTimer? _desktopWatch;
 
     /// <summary>Windows a picture could not be taken of, and when. A covered or cloaked
     /// Chrome window that has dropped its frame stays that way; asking every sweep is waste.</summary>
@@ -128,7 +129,27 @@ public partial class App : Application
             IntPtr.Zero, _hookProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
 
         _lastForeground = Native.GetForegroundWindow();
-        _lastDesktop = _desktops?.GetWindowDesktopId(_lastForeground);
+        _lastDesktop = _desktops?.GetCurrentDesktopId(_lastForeground);
+
+        // Arriving on a desktop is the other moment that matters. Chrome and Obsidian stop
+        // drawing a window that is covered or on another desktop and drop its frame after a
+        // while, so windows there cannot be photographed on demand (measured 2026-09-09: 17 of
+        // 45 windows on other desktops, 5 of 12 minimized ones even after restoring them). The
+        // ones on the desktop you just switched to are all drawing now. Polled once a second
+        // rather than inferred from foreground changes: a switch to a desktop whose windows do
+        // not take the foreground (an empty one, or Task View's own) produces no foreground
+        // event at all, which the first end-to-end test found.
+        _desktopWatch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _desktopWatch.Tick += (_, _) =>
+        {
+            var now = _desktops?.GetCurrentDesktopId(Native.GetForegroundWindow());
+            if (now is not null && now != _lastDesktop)
+            {
+                _lastDesktop = now;
+                ScheduleArrivalCapture(now.Value);
+            }
+        };
+        _desktopWatch.Start();
 
         // The sweep catches windows that were never focused since Roost started, so the
         // mosaic and the sort queue have pictures for them too. Slow on purpose.
@@ -162,18 +183,6 @@ public partial class App : Application
 
                 Remember(hWnd, picture: false);
 
-                // Arriving on a desktop is the other moment that matters. Chrome and Obsidian
-                // stop drawing a window that is covered or on another desktop and drop its
-                // frame after a while, so windows there cannot be photographed on demand
-                // (measured 2026-09-09: 17 of 45 windows on other desktops, 5 of 12 minimized
-                // ones even after restoring them). The ones on the desktop you just switched to
-                // are all drawing now. Give them a moment to paint, then photograph the lot.
-                var desktop = _desktops?.GetWindowDesktopId(hWnd);
-                if (desktop is not null && desktop != _lastDesktop)
-                {
-                    _lastDesktop = desktop;
-                    ScheduleArrivalCapture(desktop.Value);
-                }
             }
             else if (eventId == Native.EVENT_SYSTEM_MINIMIZESTART)
             {
@@ -222,10 +231,17 @@ public partial class App : Application
     {
         _arrival?.Stop();
         _arrival = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+        var passes = 0;
         _arrival.Tick += (_, _) =>
         {
-            _arrival.Stop();
+            // Two passes: right after the switch animation, and again three seconds later
+            // for apps that take a moment to start painting once they are on screen.
             CaptureDesktop(desktop);
+
+            if (++passes >= 2)
+                _arrival.Stop();
+            else
+                _arrival.Interval = TimeSpan.FromSeconds(3);
         };
         _arrival.Start();
     }
@@ -259,25 +275,40 @@ public partial class App : Application
                 var title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
                 var record = _ledger.Touch(hWnd, desktop, face, title);
 
+                if (_captureFailed.TryGetValue(hWnd, out var failed) && failed > DateTime.UtcNow.AddMinutes(-20))
+                    continue; // gave nothing a moment ago; it has not started drawing since
+
                 if (record.Pictured is null || record.Pictured < stale)
                     due.Add((hWnd, record));
             }
 
             if (due.Count == 0)
+            {
+                Log.Info($"arrived on {desktop:B}: every window here has a recent picture");
                 return;
+            }
 
             var batch = due.OrderBy(d => d.Record.Pictured ?? DateTime.MinValue).Take(16).ToList();
 
             Task.Run(() =>
             {
-                var taken = 0;
+                var results = new List<(IntPtr Handle, bool Ok)>();
                 foreach (var (hWnd, record) in batch)
-                {
-                    if (PictureStore.Capture(hWnd, record))
-                        taken++;
-                }
+                    results.Add((hWnd, PictureStore.Capture(hWnd, record)));
 
+                var taken = results.Count(r => r.Ok);
                 Log.Info($"arrived on {desktop:B}: photographed {taken} of {batch.Count} windows");
+
+                Dispatcher.BeginInvoke(() =>
+                {
+                    foreach (var (hWnd, ok) in results)
+                    {
+                        if (ok)
+                            _captureFailed.Remove(hWnd);
+                        else
+                            _captureFailed[hWnd] = DateTime.UtcNow;
+                    }
+                });
 
                 if (taken > 0)
                     _ledger.MarkDirty();
@@ -696,6 +727,7 @@ public partial class App : Application
 
         _sweep?.Stop();
         _arrival?.Stop();
+        _desktopWatch?.Stop();
         if (_foregroundHook != IntPtr.Zero) Native.UnhookWinEvent(_foregroundHook);
         if (_minimizeHook != IntPtr.Zero) Native.UnhookWinEvent(_minimizeHook);
         _ledger?.Flush();

@@ -1918,6 +1918,7 @@ public partial class PaletteWindow : Window
                     break;
 
                 case Stage.Sort:
+                    _marked.Clear(); // a mark left behind must not act on a later visit
                     ShowMainStage(preserveQuery: false);
                     break;
 
@@ -2034,9 +2035,17 @@ public partial class PaletteWindow : Window
                 ShowRenameStage(toRename);
                 break;
 
+            // F3 sorts the highlighted desktop when you have actually picked one (typed a name
+            // or arrowed to a row). Straight after opening, the top row is the desktop you
+            // came FROM, not the one you are on, and sorting that would be a surprise: the
+            // first end-to-end run sorted "HQ AI VPs" when the tester was standing on Comm.
             case Key.F3:
                 e.Handled = true;
-                _sortDesktop = desktop?.DesktopId ?? _currentDesktop;
+                var picked = Query.Text.Trim().Length > 0 || Items.SelectedIndex > 0;
+                var chosenDesktop = picked ? desktop?.DesktopId ?? _currentDesktop : _currentDesktop;
+                if (chosenDesktop != _sortDesktop)
+                    _marked.Clear(); // marks belong to one queue
+                _sortDesktop = chosenDesktop;
                 ShowSortStage();
                 break;
 
@@ -2493,9 +2502,18 @@ public partial class PaletteWindow : Window
 
         _closing = true;
 
-        // Hand focus back to where the user was, so cancelling is a true no-op.
-        if (_captured != IntPtr.Zero)
+        // Hand focus back to where the user was, so cancelling is a true no-op. Unless the
+        // captured window has since been sent to another desktop (sort mode does that, and so
+        // does a move-and-stay): activating a window that lives elsewhere makes Windows switch
+        // to it, so Esc would drag the view to wherever the last window went. The end-to-end
+        // test caught this. Anchor the foreground on this desktop instead, as StayPut does.
+        var capturedHere = _captured != IntPtr.Zero && Native.IsWindow(_captured)
+                           && _desktops.GetWindowDesktopId(_captured) == _currentDesktop;
+
+        if (capturedHere)
             Native.SetForegroundWindow(_captured);
+        else if (_currentDesktop is { } here)
+            _desktops.HoldForegroundOn(here, exclude: _captured);
 
         Close();
     }
@@ -2955,7 +2973,13 @@ public partial class PaletteWindow : Window
     /// </summary>
     private void CloseChosen(Row? row)
     {
-        var windows = Chosen(row);
+        // Closing is the one irreversible thing here, so it never reaches past what is in
+        // front of you: the marked set only when the highlighted window is one of them, else
+        // just the highlighted window. Marks you forgot about cannot close anything.
+        var windows = row is { IsWindow: true } && _marked.Contains(row.WindowHandle)
+            ? Chosen(row)
+            : row is { IsWindow: true } ? [row.WindowHandle] : [];
+
         if (windows.Count == 0)
             return;
 

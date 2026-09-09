@@ -341,6 +341,7 @@ against the registry, then puts the machine back as it found it.
 .\scripts\switch-bug.ps1                       # switching sticks, Win32 and UWP focused
 .\scripts\manage-desktops.ps1                  # create, rename, reorder, delete
 .\scripts\probe-hotkeys.ps1                    # which chords are free on this machine
+.\scripts\sort-mode.ps1                        # sort mode end to end: F3, filter, picker, marks, Delete, arrival pictures
 ```
 
 **Logs** are in `%LOCALAPPDATA%\Roost\logs`, one file per day, pruned after 14 days.
