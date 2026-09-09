@@ -234,9 +234,11 @@ usual filterable list and a create row. `Ctrl+Enter` asks even when there is a s
 search box is empty), `Ctrl+A` marks everything shown, and `Enter` then sends the marked set in
 one go, asking once for a destination unless they all share a suggestion. Typing filters the
 queue, so `obsidian`, `Ctrl+A`, `Enter`, `obs`, `Enter` sends every Obsidian window to the
-Obsidian desktop. `Tab` flips the queue into a grid of pictures, Win+Tab style, for seeing the
-whole pile at once. The palette stays open throughout and counts what has been sent in the
-header.
+Obsidian desktop. `Delete` closes the highlighted (or marked) windows, the other half of
+triage: the app gets the same close request its own button sends, so anything with unsaved
+work asks first. The palette stays open throughout and counts what has been sent in the
+header. `SortShowGrid` in the config swaps the preview for a grid of every window on the
+desktop as pictures; it was tried and set aside, and is kept in case it earns its place.
 
 Nothing is ever moved without a keystroke. Roost never sorts on its own, because Chrome puts
 its own windows back on their desktops after a restart and two systems disagreeing about the

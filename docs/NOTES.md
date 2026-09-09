@@ -563,11 +563,24 @@ Win+` is the same physical key on every layout. The parser already knew `Backtic
   restore their bounds. The reasoning is printed on the row so a wrong guess is visible
   before Enter.
 - **The grid shares the list's rows and selection.** A second `ListBox` bound to the same
-  `Row` objects minus the separator, selection mirrored both ways, up and down moving by
-  the column count. Pictures are taken sequentially on one worker, in list order, because
-  sixty `PrintWindow`s at once would stall every app on the desktop.
-- **`PrepareHeight` measures whichever list is visible.** With the grid showing, the list
-  panel's `ActualHeight` is zero and subtracting it would count the grid as chrome.
+  `Row` objects minus the separator, selection mirrored both ways. Pictures are taken
+  sequentially on one worker, in list order, because sixty `PrintWindow`s at once would
+  stall every app on the desktop.
+- **The grid was tried three ways in one afternoon and set aside.** Inside the list panel
+  (tiles too small, black space); as a third panel beside a big preview (the preview was
+  redundant); as the whole right side with the list thin and tabs under the grid. Bill's
+  verdict after using it: sorting is done one window at a time, and the desktop row's
+  mosaic already answers "what is on here". Sort mode is now list plus preview like every
+  other stage; `SortShowGrid` in the config brings the last version back.
+- **Closing windows is back, in the sort queue only.** The 2026-08-29 reasoning stands for
+  the main list (Windows offers it three ways there). In a triage queue after a restart,
+  "close it" is the other half of "send it somewhere" and belongs next to it. `WM_CLOSE`
+  is posted, not sent, so an app's own save prompt cannot block the palette, and the row
+  leaves the queue at once because the window may take a moment to go.
+- **A flat white frame is a blank frame.** `PrintWindow` on an Electron window that has
+  stopped painting (occluded for a while) returns its white background with no error and
+  no transparency, so the old "any ink?" test passed it. `IsBlank` now also rejects a frame
+  whose 12x12 sample has no colour spread. Seen on Obsidian windows in the Comm mosaic.
 
 ## Deferred / known limitations
 

@@ -100,6 +100,15 @@ public sealed class Config
     /// </summary>
     public bool ShowBrowserTabs { get; set; } = true;
 
+    /// <summary>
+    /// In "Sort this desktop", replace the single preview with a grid of every window on the
+    /// desktop as pictures, sized so the whole pile fits. Tried and set aside on 2026-09-09
+    /// in favour of the list-plus-preview view that the rest of the palette uses: the
+    /// desktop row's mosaic already answers "what is on here", and sorting is done one
+    /// window at a time. Kept because it may yet earn its place.
+    /// </summary>
+    public bool SortShowGrid { get; set; } = false;
+
     // ---- persistence -------------------------------------------------------
 
     public static string Directory { get; } = Path.Combine(
@@ -237,6 +246,13 @@ public sealed class Config
             "back out about 30 seconds after the asking stops.",
             "false = titles and pictures only. Try this first if the browser ever feels",
             "slower while Roost is open."
+        ]),
+
+        ("SortShowGrid", "false",
+        [
+            "Experimental. In Sort this desktop (F3), show every window on the desktop",
+            "as a grid of pictures across the screen instead of the single preview.",
+            "Off by default: the list-plus-preview view won out in use."
         ])
     ];
 
@@ -258,7 +274,8 @@ public sealed class Config
             [nameof(ShowErrorNotifications)] = ShowErrorNotifications,
             [nameof(RememberWindows)] = RememberWindows,
             [nameof(RestartNotice)] = RestartNotice,
-            [nameof(ShowBrowserTabs)] = ShowBrowserTabs
+            [nameof(ShowBrowserTabs)] = ShowBrowserTabs,
+            [nameof(SortShowGrid)] = SortShowGrid
         };
 
         var sb = new StringBuilder();

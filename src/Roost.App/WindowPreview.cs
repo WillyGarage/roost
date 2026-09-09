@@ -89,6 +89,9 @@ public static class WindowPreview
     {
         const int steps = 12;
 
+        var anyInk = false;
+        int minR = 255, minG = 255, minB = 255, maxR = 0, maxG = 0, maxB = 0;
+
         for (var y = 1; y < steps; y++)
         {
             for (var x = 1; x < steps; x++)
@@ -98,11 +101,25 @@ public static class WindowPreview
                     bitmap.Height * y / steps);
 
                 if (pixel.A > 8 && (pixel.R > 8 || pixel.G > 8 || pixel.B > 8))
-                    return false;
+                    anyInk = true;
+
+                minR = Math.Min(minR, pixel.R); maxR = Math.Max(maxR, pixel.R);
+                minG = Math.Min(minG, pixel.G); maxG = Math.Max(maxG, pixel.G);
+                minB = Math.Min(minB, pixel.B); maxB = Math.Max(maxB, pixel.B);
             }
         }
 
-        return true;
+        if (!anyInk)
+            return true;
+
+        // A frame that is one flat colour edge to edge is the other way an app declines:
+        // an Electron or Chromium window that has stopped painting (occluded for a while, tab
+        // put to sleep) hands PrintWindow its white background and nothing else. Seen on
+        // Obsidian windows in the mosaic, 2026-09-09. A real window has a title bar, a
+        // toolbar, text: something that differs across a 12x12 sample. The cost is that a
+        // genuinely empty white window gets no preview, which is no loss.
+        var spread = Math.Max(maxR - minR, Math.Max(maxG - minG, maxB - minB));
+        return spread < 12;
     }
 
     private static ImageSource ToImageSource(Bitmap bitmap, int maxWidth)

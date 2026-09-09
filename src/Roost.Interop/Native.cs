@@ -78,6 +78,18 @@ public static class Native
     public static void BringToTopWithoutActivating(IntPtr hWnd) =>
         SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    private const uint WM_CLOSE = 0x0010;
+
+    /// <summary>
+    /// Asks a window to close, the way its own close button does. Posted, not sent, so an
+    /// app that puts up a "save changes?" prompt does not block the caller. The app decides
+    /// what happens next, which is the point: nothing is killed.
+    /// </summary>
+    public static bool CloseWindow(IntPtr hWnd) => PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+
     // ---- WinEvent hooks ---------------------------------------------------
     //
     // Used to notice when the foreground window changes, so the window that was just left

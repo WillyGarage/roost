@@ -157,7 +157,8 @@ public partial class HelpWindow : Window
         Row("Ctrl+Space", "Mark or unmark the highlighted window. A bare Space does the same when the search box is empty");
         Row("Ctrl+A", "Mark everything shown, or unmark everything if it all is. Type a filter first to mark by app");
         Row("F4", "Show it behind the palette, and refresh its picture");
-        Row("Tab", "Flip between the list and a grid of pictures, Win+Tab style");
+        Row("Delete", "Close the highlighted window, or the marked ones. The app gets the same request " +
+                      "its own close button sends, so unsaved work still asks first");
         Row("Esc", "Back to the normal list");
 
         Note("Pictures. Windows has no picture of a minimized window and gives one to nobody, so " +

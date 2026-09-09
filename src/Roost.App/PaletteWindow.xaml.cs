@@ -232,6 +232,10 @@ public partial class PaletteWindow : Window
     /// <summary>Sort mode: how many windows have left this desktop during this visit.</summary>
     private int _sent;
 
+    /// <summary>Sort mode: windows asked to close. Hidden from the queue at once, since an
+    /// app takes a moment to go and may first ask about unsaved work.</summary>
+    private readonly HashSet<IntPtr> _closed = [];
+
     /// <summary>Windows waiting for a destination in the SortChooseTarget stage.</summary>
     private List<IntPtr> _pending = [];
 
@@ -949,9 +953,13 @@ public partial class PaletteWindow : Window
     {
         var sorting = _stage is Stage.Sort or Stage.SortChooseTarget;
 
-        var main = sorting ? _sortMainWidth : _mainWidth;
-        var preview = _stage == Stage.SortChooseTarget ? _sortPreviewWidth : sorting ? 0 : _previewWidth;
-        var grid = _stage == Stage.Sort ? _sortGridWidth : 0;
+        // Sort mode is the same list-plus-preview as everywhere else unless the grid is
+        // switched on in the config, in which case the grid takes the preview's place.
+        var gridMode = _stage == Stage.Sort && _config.SortShowGrid;
+
+        var main = gridMode ? _sortMainWidth : _mainWidth;
+        var preview = gridMode ? 0 : _previewWidth;
+        var grid = gridMode ? _sortGridWidth : 0;
 
         var gridShowing = grid > 0;
         var previewShowing = preview > 0;
@@ -1049,7 +1057,7 @@ public partial class PaletteWindow : Window
             _ => null
         };
 
-        if (_stage == Stage.Sort)
+        if (_stage == Stage.Sort && GridPanel.Visibility == Visibility.Visible)
         {
             UpdateGridTabs(row, generation);
             return;
@@ -2439,6 +2447,7 @@ public partial class PaletteWindow : Window
             "F4  show it",
             "Ctrl+Space  mark",
             "Ctrl+A  mark all shown",
+            "Delete  close it",
             "Esc  back");
 
         PrepareHeight();
@@ -2500,7 +2509,7 @@ public partial class PaletteWindow : Window
             foreach (var hWnd in handles)
             {
                 Native.GetWindowThreadProcessId(hWnd, out var processId);
-                if (processId == (uint)Environment.ProcessId)
+                if (processId == (uint)Environment.ProcessId || _closed.Contains(hWnd))
                     continue;
 
                 var face = _faces.Of(hWnd);
@@ -2649,6 +2658,15 @@ public partial class PaletteWindow : Window
                 ShowIt(row.WindowHandle);
                 break;
 
+            // Close the highlighted window (or the marked ones). Closing came out of the
+            // main list on 2026-08-29 because Windows already offers it three ways there; in
+            // the sort queue it is the other half of triage, next to "send it somewhere".
+            // Same forward-delete rule as the main list for sharing the key with the box.
+            case Key.Delete when !QueryTakesDelete():
+                e.Handled = true;
+                CloseChosen(row);
+                break;
+
         }
     }
 
@@ -2744,6 +2762,31 @@ public partial class PaletteWindow : Window
                     StartTiles(latest);
             });
         });
+    }
+
+    /// <summary>
+    /// Asks the chosen windows to close and drops them from the queue. The app decides: one
+    /// with unsaved work will put up its own prompt, which is why the request is posted and
+    /// the palette does not wait for the window to go.
+    /// </summary>
+    private void CloseChosen(Row? row)
+    {
+        var windows = Chosen(row);
+        if (windows.Count == 0)
+            return;
+
+        var next = NextInQueue(row?.WindowHandle ?? IntPtr.Zero, windows);
+
+        foreach (var hWnd in windows)
+        {
+            Log.Info($"closing \"{Native.GetWindowTitle(hWnd)}\" from the sort queue");
+            Native.CloseWindow(hWnd);
+            _closed.Add(hWnd);
+            _marked.Remove(hWnd);
+        }
+
+        HeaderText.Text = SortHeader();
+        ApplySortFilter(Query.Text, next);
     }
 
     /// <summary>The windows an action applies to: the marked ones if any, else the highlighted one.</summary>
