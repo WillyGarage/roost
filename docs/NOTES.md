@@ -523,6 +523,23 @@ One thing to know: a Chrome window restored this way after a long minimize came 
 its frame, tab strip and address bar drawn and the page body white, because Chrome had put
 the tab to sleep. The picture-on-leave record covers that case; F4 is the fallback.
 
+**Cloaked windows no longer capture reliably, 2026-09-09.** The 24 August note that
+cross-desktop windows "do capture successfully" held for windows that had been looked at
+recently. Measured across all 110 windows in the afternoon: on the current desktop 33 of 45
+non-minimized windows gave a usable frame, on other desktops 17 of 45, and of 12 minimized
+windows on other desktops restored invisibly, 5. The failures are all Chrome and Obsidian:
+Chromium's occlusion tracker treats a covered window, or one on another virtual desktop, as
+hidden, stops rendering it, and after a while drops the frame, so `PrintWindow` returns
+nothing (all transparent) or the frame with a white page. Raising a covered window behind
+the palette did not make Chrome repaint within a second or two either.
+
+Consequence: a live picture is a bonus, not the plan. The record is the plan, and it has
+to be fed while windows are visible. Besides the foreground-change hook, Roost now
+photographs every drawing window on a desktop about a second after you arrive on it
+(`App.CaptureDesktop`), and the sweep prefers windows on the current desktop and leaves a
+window that failed alone for two hours. The stored picture is what the palette shows for
+anything that will not draw, with a caption that says so.
+
 ## Reading a browser's tabs through UI Automation, 2026-09-09
 
 `AutomationElement.FromHandle(hwnd).FindAll(Descendants, ControlType.TabItem)` returns

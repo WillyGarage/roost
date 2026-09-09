@@ -38,7 +38,13 @@ public partial class App : Application
     private IntPtr _minimizeHook;
     private Native.WinEventProc? _hookProc; // held so the GC cannot collect the callback
     private IntPtr _lastForeground;
+    private Guid? _lastDesktop;
     private DispatcherTimer? _sweep;
+    private DispatcherTimer? _arrival;
+
+    /// <summary>Windows a picture could not be taken of, and when. A covered or cloaked
+    /// Chrome window that has dropped its frame stays that way; asking every sweep is waste.</summary>
+    private readonly Dictionary<IntPtr, DateTime> _captureFailed = [];
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -122,6 +128,7 @@ public partial class App : Application
             IntPtr.Zero, _hookProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
 
         _lastForeground = Native.GetForegroundWindow();
+        _lastDesktop = _desktops?.GetWindowDesktopId(_lastForeground);
 
         // The sweep catches windows that were never focused since Roost started, so the
         // mosaic and the sort queue have pictures for them too. Slow on purpose.
@@ -154,6 +161,19 @@ public partial class App : Application
                     Remember(previous, picture: true);
 
                 Remember(hWnd, picture: false);
+
+                // Arriving on a desktop is the other moment that matters. Chrome and Obsidian
+                // stop drawing a window that is covered or on another desktop and drop its
+                // frame after a while, so windows there cannot be photographed on demand
+                // (measured 2026-09-09: 17 of 45 windows on other desktops, 5 of 12 minimized
+                // ones even after restoring them). The ones on the desktop you just switched to
+                // are all drawing now. Give them a moment to paint, then photograph the lot.
+                var desktop = _desktops?.GetWindowDesktopId(hWnd);
+                if (desktop is not null && desktop != _lastDesktop)
+                {
+                    _lastDesktop = desktop;
+                    ScheduleArrivalCapture(desktop.Value);
+                }
             }
             else if (eventId == Native.EVENT_SYSTEM_MINIMIZESTART)
             {
@@ -198,12 +218,24 @@ public partial class App : Application
         });
     }
 
+    private void ScheduleArrivalCapture(Guid desktop)
+    {
+        _arrival?.Stop();
+        _arrival = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+        _arrival.Tick += (_, _) =>
+        {
+            _arrival.Stop();
+            CaptureDesktop(desktop);
+        };
+        _arrival.Start();
+    }
+
     /// <summary>
-    /// Every few minutes: refresh every window's record, photograph a few that have no
-    /// picture yet or a stale one, and save. A handful per pass keeps the PrintWindow
-    /// traffic into other apps to a trickle.
+    /// Photographs every drawing window on a desktop: the ones without a picture first, then
+    /// any whose picture is more than half an hour old. Sequential on a worker, since each
+    /// PrintWindow is a message into the app and a dozen at once would be felt.
     /// </summary>
-    private void Sweep()
+    private void CaptureDesktop(Guid desktop)
     {
         if (_ledger is null || _desktops is null)
             return;
@@ -211,30 +243,30 @@ public partial class App : Application
         try
         {
             var faces = new WindowFaces();
-            var foreground = Native.GetForegroundWindow();
-            var stale = DateTime.UtcNow.AddHours(-4);
+            var stale = DateTime.UtcNow.AddMinutes(-30);
             var due = new List<(IntPtr Handle, WindowRecord Record)>();
 
             foreach (var hWnd in Native.GetUserWindows())
             {
                 Native.GetWindowThreadProcessId(hWnd, out var owner);
-                if (owner == (uint)Environment.ProcessId)
+                if (owner == (uint)Environment.ProcessId || Native.IsIconic(hWnd) || Native.IsCloaked(hWnd) != 0)
+                    continue;
+
+                if (_desktops.GetWindowDesktopId(hWnd) != desktop)
                     continue;
 
                 var face = faces.Of(hWnd);
                 var title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
-                var record = _ledger.Touch(hWnd, _desktops.GetWindowDesktopId(hWnd), face, title);
+                var record = _ledger.Touch(hWnd, desktop, face, title);
 
-                if (hWnd != foreground && !Native.IsIconic(hWnd) && (record.Pictured is null || record.Pictured < stale))
+                if (record.Pictured is null || record.Pictured < stale)
                     due.Add((hWnd, record));
             }
-
-            _ledger.Flush();
 
             if (due.Count == 0)
                 return;
 
-            var batch = due.OrderBy(d => d.Record.Pictured ?? DateTime.MinValue).Take(6).ToList();
+            var batch = due.OrderBy(d => d.Record.Pictured ?? DateTime.MinValue).Take(16).ToList();
 
             Task.Run(() =>
             {
@@ -245,7 +277,97 @@ public partial class App : Application
                         taken++;
                 }
 
+                Log.Info($"arrived on {desktop:B}: photographed {taken} of {batch.Count} windows");
+
                 if (taken > 0)
+                    _ledger.MarkDirty();
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error("arrival capture failed", ex);
+        }
+    }
+
+    /// <summary>
+    /// Every few minutes: refresh every window's record, photograph a few that have no
+    /// picture yet or a stale one, and save. Windows on the current desktop first, since they
+    /// are the ones actually drawing; a window that failed recently is left alone, because a
+    /// Chrome window that has dropped its frame will fail again until it is looked at.
+    /// </summary>
+    private void Sweep()
+    {
+        if (_ledger is null || _desktops is null)
+            return;
+
+        try
+        {
+            var faces = new WindowFaces();
+            var foreground = Native.GetForegroundWindow();
+            var current = _desktops.GetCurrentDesktopId(foreground);
+            var stale = DateTime.UtcNow.AddHours(-4);
+            var retryAfter = DateTime.UtcNow.AddHours(-2);
+            var due = new List<(IntPtr Handle, WindowRecord Record, bool Here)>();
+            var total = 0;
+            var pictured = 0;
+
+            foreach (var hWnd in Native.GetUserWindows())
+            {
+                Native.GetWindowThreadProcessId(hWnd, out var owner);
+                if (owner == (uint)Environment.ProcessId)
+                    continue;
+
+                var face = faces.Of(hWnd);
+                var title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
+                var desktop = _desktops.GetWindowDesktopId(hWnd);
+                var record = _ledger.Touch(hWnd, desktop, face, title);
+
+                total++;
+                if (record.Pictured is not null)
+                    pictured++;
+
+                if (hWnd == foreground || Native.IsIconic(hWnd))
+                    continue;
+
+                if (record.Pictured is not null && record.Pictured >= stale)
+                    continue;
+
+                if (_captureFailed.TryGetValue(hWnd, out var failed) && failed > retryAfter)
+                    continue;
+
+                due.Add((hWnd, record, desktop == current));
+            }
+
+            _ledger.Flush();
+            Log.Info($"sweep: {pictured} of {total} windows have a picture, {due.Count} due");
+
+            if (due.Count == 0)
+                return;
+
+            var batch = due
+                .OrderByDescending(d => d.Here)
+                .ThenBy(d => d.Record.Pictured ?? DateTime.MinValue)
+                .Take(8)
+                .ToList();
+
+            Task.Run(() =>
+            {
+                var results = new List<(IntPtr Handle, bool Ok)>();
+                foreach (var (hWnd, record, _) in batch)
+                    results.Add((hWnd, PictureStore.Capture(hWnd, record)));
+
+                Dispatcher.BeginInvoke(() =>
+                {
+                    foreach (var (hWnd, ok) in results)
+                    {
+                        if (ok)
+                            _captureFailed.Remove(hWnd);
+                        else
+                            _captureFailed[hWnd] = DateTime.UtcNow;
+                    }
+                });
+
+                if (results.Any(r => r.Ok))
                     _ledger.MarkDirty();
             });
         }
@@ -573,6 +695,7 @@ public partial class App : Application
         Log.Info("shutting down");
 
         _sweep?.Stop();
+        _arrival?.Stop();
         if (_foregroundHook != IntPtr.Zero) Native.UnhookWinEvent(_foregroundHook);
         if (_minimizeHook != IntPtr.Zero) Native.UnhookWinEvent(_minimizeHook);
         _ledger?.Flush();

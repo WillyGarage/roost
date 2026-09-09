@@ -1208,8 +1208,8 @@ public partial class PaletteWindow : Window
                     // paints, and goes back where it was in the Z order.
                     var above = Native.GetWindowAbove(hWnd);
                     Native.BringToTopWithoutActivating(hWnd);
-                    Thread.Sleep(250);
-                    better = CaptureWithRetries(hWnd, capture, attempts: 3);
+                    Thread.Sleep(300);
+                    better = CaptureWithRetries(hWnd, capture, attempts: 5);
                     Native.PlaceBelowWithoutActivating(hWnd, above);
                 }
                 else if (weak)
@@ -1453,7 +1453,7 @@ public partial class PaletteWindow : Window
 
         return new Picture(null, minimized
             ? "Minimized, and Roost has never seen it open.\nF4 brings it up behind Roost and takes its picture."
-            : "No picture yet. This app has stopped drawing the window while it is covered\n(Obsidian and Chrome do this). Open it once and Roost will keep a picture from then on.");
+            : "No picture yet. Chrome and Obsidian stop drawing a window that is covered or on\nanother desktop. Roost photographs every window on a desktop when you arrive on it,\nso this fills in as you move around.");
     }
 
     private static string Ago(DateTime? utc)
