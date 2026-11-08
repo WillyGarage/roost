@@ -1204,6 +1204,10 @@ public partial class PaletteWindow : Window
     private void ShowWindowPreview(IntPtr hWnd, Row row, int generation)
     {
         Mosaic.Visibility = Visibility.Collapsed;
+        PreviewNote.Visibility = Visibility.Collapsed;
+
+        if (row.Tab is { NotePath: { } notePath } tab && ShowNotePreview(hWnd, tab, notePath, generation))
+            return;
 
         var browser = _config.ShowBrowserTabs && row.Face is { } face && WindowTabs.Supports(face.ProcessName);
         var tabsKnown = _tabs.TryGetValue(hWnd, out var knownTabs) && knownTabs is { Count: > 0 };
@@ -1549,6 +1553,52 @@ public partial class PaletteWindow : Window
             : $"{(int)Math.Round(span.TotalDays)} days ago";
     }
 
+    /// <summary>
+    /// The preview for a back Obsidian tab: the note's own text where the picture would be.
+    /// A picture of the window shows the tab in front, which reads as the wrong result
+    /// (Bill, 2026-11-08). False when the note could not be read, and the picture is shown
+    /// after all.
+    /// </summary>
+    private bool ShowNotePreview(IntPtr hWnd, ObsidianTabs.NoteTab tab, string notePath, int generation)
+    {
+        var lines = ObsidianTabs.ReadNoteStart(notePath, 60);
+        if (lines is null)
+            return false;
+
+        var text = (Brush)FindResource("TextBrush");
+
+        PreviewNote.Inlines.Clear();
+        PreviewNote.Inlines.Add(new System.Windows.Documents.Run(tab.Title) { FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = text });
+
+        foreach (var line in lines)
+        {
+            PreviewNote.Inlines.Add(new System.Windows.Documents.LineBreak());
+            PreviewNote.Inlines.Add(new System.Windows.Documents.Run(line.Text)
+            {
+                FontWeight = line.Heading ? FontWeights.SemiBold : FontWeights.Normal,
+                FontSize = line.Heading ? 13 : 12
+            });
+        }
+
+        // The panel grows to its content, so a long note is cut at roughly the height a
+        // picture of the window would take, not at the bottom of the screen.
+        PreviewNote.MaxHeight = Math.Max(200, PreviewPanel.Width * 0.75);
+        PreviewNote.Visibility = Visibility.Visible;
+        PreviewImage.Visibility = Visibility.Collapsed;
+        PreviewEmpty.Visibility = Visibility.Collapsed;
+
+        PreviewCaption.Text = "The note Enter opens. The window is showing another tab right now.";
+        PreviewCaption.Visibility = Visibility.Visible;
+
+        var tabs = ObsidianTabs.Read(hWnd);
+        if (_config.ShowBrowserTabs && tabs is { Count: > 0 })
+            RenderTabs(tabs, generation);
+        else
+            TabsPanel.Visibility = Visibility.Collapsed;
+
+        return true;
+    }
+
     private void ShowPicture(Picture picture, int generation)
     {
         if (generation != _previewGeneration || _closing)
@@ -1556,6 +1606,7 @@ public partial class PaletteWindow : Window
 
         var hasImage = picture.Image is not null;
 
+        PreviewNote.Visibility = Visibility.Collapsed;
         PreviewImage.Source = picture.Image;
         PreviewImage.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
 
@@ -1704,6 +1755,7 @@ public partial class PaletteWindow : Window
     /// </summary>
     private void ShowDesktopPreview(Guid desktopId, int generation)
     {
+        PreviewNote.Visibility = Visibility.Collapsed;
         PreviewImage.Visibility = Visibility.Collapsed;
         PreviewEmpty.Visibility = Visibility.Collapsed;
         TabsPanel.Visibility = Visibility.Collapsed;

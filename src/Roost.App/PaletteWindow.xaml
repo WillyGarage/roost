@@ -398,6 +398,14 @@
                            Stretch="Uniform"
                            StretchDirection="DownOnly"
                            RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <!-- A back Obsidian tab: its note's own text, since the window's picture
+                         can only show the front tab. Filled in code, line by line. -->
+                    <TextBlock x:Name="PreviewNote"
+                               Margin="20,16,20,8"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Visibility="Collapsed"
+                               Foreground="{StaticResource TextBrush}"/>
                     <!-- Small pictures of what is on a desktop: a peek without going there. -->
                     <ItemsControl x:Name="Mosaic"
                                   Margin="12,12,12,4"

@@ -28,7 +28,7 @@ public static class ObsidianTabs
 
     /// <summary>One tab as the layout file records it: which tab group of its window it sits
     /// in, and where in that group's strip.</summary>
-    private sealed record Leaf(string Id, string Title, int Group, int Position, int GroupSize);
+    private sealed record Leaf(string Id, string Title, string? File, int Group, int Position, int GroupSize);
 
     /// <summary>
     /// A tab of an Obsidian window, with what it takes to bring it to the front.
@@ -40,7 +40,7 @@ public static class ObsidianTabs
     /// caught up with which window is in use.
     /// </summary>
     public sealed record NoteTab(string Title, bool Front, int Position, int GroupSize, bool Switchable,
-        string Layout, IReadOnlySet<string> Siblings);
+        string Layout, IReadOnlySet<string> Siblings, string? NotePath);
 
     /// <summary>The parsed layout, kept until Obsidian rewrites the file. Read from the UI
     /// thread on every keystroke of a search and from the preview workers, hence the lock.</summary>
@@ -92,7 +92,8 @@ public static class ObsidianTabs
 
             return chosen.Tabs
                 .Select(t => new NoteTab(t.Title, t.Title.Equals(note, StringComparison.OrdinalIgnoreCase),
-                    t.Position, t.GroupSize, switchable, file, siblings))
+                    t.Position, t.GroupSize, switchable, file, siblings,
+                    t.File is null ? null : Path.Combine(vaultPath, t.File.Replace('/', Path.DirectorySeparatorChar))))
                 .ToList();
         }
         catch (Exception ex)
@@ -222,6 +223,89 @@ public static class ObsidianTabs
         }
     }
 
+    /// <summary>One line of a note as the preview draws it.</summary>
+    public sealed record NoteLine(string Text, bool Heading);
+
+    private static readonly Regex Emphasis = new(@"(\*\*|__|==|~~|`)", RegexOptions.Compiled);
+    private static readonly Regex WikiLink = new(@"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The start of a note's text, lightly tidied, for the preview of a back tab. The window's
+    /// picture shows whatever tab is in front, and a back tab cannot be photographed without
+    /// switching to it on screen, so the note's own file stands in. Markdown is reduced to what
+    /// reads cleanly as plain text: headings bold, bullets and checkboxes as symbols, emphasis
+    /// markers and link brackets dropped, front matter skipped. Null when the file cannot be read.
+    /// </summary>
+    public static IReadOnlyList<NoteLine>? ReadNoteStart(string path, int maxLines)
+    {
+        try
+        {
+            var lines = new List<NoteLine>();
+            using var reader = new StreamReader(path);
+
+            var first = true;
+            var inFrontMatter = false;
+
+            while (lines.Count < maxLines && reader.ReadLine() is { } raw)
+            {
+                if (first && raw.Trim() == "---") { inFrontMatter = true; first = false; continue; }
+                first = false;
+
+                if (inFrontMatter)
+                {
+                    if (raw.Trim() == "---")
+                        inFrontMatter = false;
+                    continue;
+                }
+
+                var indent = raw.Length - raw.TrimStart().Length;
+                var line = raw.Trim();
+                var heading = false;
+
+                if (line.StartsWith('#'))
+                {
+                    line = line.TrimStart('#').Trim();
+                    heading = true;
+                }
+                else if (line.StartsWith("- [ ] ") || line.StartsWith("* [ ] "))
+                    line = "☐ " + line[6..];
+                else if (line.StartsWith("- [x] ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("* [x] ", StringComparison.OrdinalIgnoreCase))
+                    line = "☑ " + line[6..];
+                else if (line.StartsWith("- ") || line.StartsWith("* ") || line.StartsWith("+ "))
+                {
+                    var rest = line[2..].Trim();
+
+                    // "- # Heading": Obsidian draws a heading on a bullet line.
+                    if (rest.StartsWith('#'))
+                    {
+                        rest = rest.TrimStart('#').Trim();
+                        heading = true;
+                    }
+
+                    line = "• " + rest;
+                }
+                else if (line is "-" or "*" or "+")
+                    line = ""; // an empty bullet
+
+                line = WikiLink.Replace(line, "$1");
+                line = Emphasis.Replace(line, "");
+
+                // Blank lines kept, but never two in a row: they space paragraphs, nothing more.
+                if (line.Length == 0 && (lines.Count == 0 || lines[^1].Text.Length == 0))
+                    continue;
+
+                lines.Add(new NoteLine(new string(' ', Math.Min(indent, 8) * 2) + line, heading));
+            }
+
+            return lines;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"could not read note for preview: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>Every window in a vault's layout file: the main one, then each popout.</summary>
     private static List<Window>? Layout(string file)
     {
@@ -291,7 +375,17 @@ public static class ObsidianTabs
 
                 // A leaf without a title is an empty tab or a plugin view; still a tab.
                 var id = leaves[i].TryGetProperty("id", out var idProp) ? idProp.GetString() ?? "" : "";
-                tabs.Add(new Leaf(id, string.IsNullOrWhiteSpace(title) ? "New tab" : title!, group, i, leaves.Count));
+
+                // The note itself, vault-relative, for a markdown tab; absent on an empty tab
+                // or a plugin view, which have nothing to preview.
+                var noteFile = state.ValueKind == JsonValueKind.Object
+                    && state.TryGetProperty("state", out var inner) && inner.ValueKind == JsonValueKind.Object
+                    && inner.TryGetProperty("file", out var f) && f.GetString() is { } path
+                    && path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                        ? path
+                        : null;
+
+                tabs.Add(new Leaf(id, string.IsNullOrWhiteSpace(title) ? "New tab" : title!, noteFile, group, i, leaves.Count));
             }
         }
 

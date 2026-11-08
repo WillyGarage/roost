@@ -656,6 +656,11 @@ Obsidian says which that is; the file's top-level `active` is vault-wide, not pe
 or the vault's `hotkeys.json` rebinds any of those commands. If `active` has not moved within
 three seconds, no keys are sent: a key that lands on the wrong popout raises it.
 
+The preview for a back-tab row is the note's own text (the `.md` file named in the leaf's
+`state.state.file`, lightly de-markdowned), not a picture of the window. A picture can only
+show the front tab, and Bill read it as the search having found the wrong note. A back tab
+cannot be photographed without switching to it on screen.
+
 The obvious alternative, an `obsidian://open?vault=&file=` link, was not used: it opens the
 note in Obsidian's active window, not the one that already holds it. Not tested here; worth
 an experiment if the keystrokes ever prove fragile.
