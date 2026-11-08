@@ -139,6 +139,10 @@ public partial class PaletteWindow : Window
         /// <summary>Application identity, kept so the preview can ask a browser for its tabs.</summary>
         public WindowFaces.Face? Face { get; init; }
 
+        /// <summary>Set when this row is a background Obsidian tab rather than the window
+        /// itself: Enter focuses the window and then brings this tab to the front.</summary>
+        public ObsidianTabs.NoteTab? Tab { get; init; }
+
         // ---- tile grid ----
 
         private ImageSource? _tile;
@@ -342,6 +346,10 @@ public partial class PaletteWindow : Window
     private readonly Dictionary<IntPtr, Guid?> _windowDesktops = [];
     private readonly Dictionary<IntPtr, string> _windowTitles = [];
 
+    /// <summary>Obsidian tab lists per window, for search. Read on the UI thread because it
+    /// is one small file, parsed once until Obsidian rewrites it; cached with the titles.</summary>
+    private readonly Dictionary<IntPtr, IReadOnlyList<ObsidianTabs.NoteTab>?> _noteTabs = [];
+
     /// <summary>
     /// Physical top edge, fixed on first placement and held for the session so the palette
     /// never moves vertically. Negative until it has been settled.
@@ -423,6 +431,7 @@ public partial class PaletteWindow : Window
         // Anything derived from where windows live is stale the moment the list is re-read.
         _windowDesktops.Clear();
         _windowTitles.Clear();
+        _noteTabs.Clear();
         _suggestions.Clear();
 
         RememberWindows();
@@ -707,6 +716,7 @@ public partial class PaletteWindow : Window
         var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
         var selectedHandle = (Items.SelectedItem as Row)?.WindowHandle ?? IntPtr.Zero;
+        var selectedTab = (Items.SelectedItem as Row)?.Tab?.Title;
 
         List<Row> rows;
 
@@ -770,7 +780,7 @@ public partial class PaletteWindow : Window
         // it; only when it drops out entirely does the selection snap back to the best match.
         var keep = selectedHandle == IntPtr.Zero
             ? -1
-            : rows.FindIndex(r => r.WindowHandle == selectedHandle);
+            : rows.FindIndex(r => r.WindowHandle == selectedHandle && r.Tab?.Title == selectedTab);
 
         Items.SelectedIndex = keep >= 0 ? keep : 0;
         Items.ScrollIntoView(rows[Items.SelectedIndex]);
@@ -834,32 +844,93 @@ public partial class PaletteWindow : Window
             if (!_windowTitles.TryGetValue(hWnd, out var title))
                 _windowTitles[hWnd] = title = WindowFaces.CleanTitle(Native.GetWindowTitle(hWnd), face);
 
-            if (!Matches(title, face.AppName, desktop.DisplayName, terms,
+            if (Matches(title, face.AppName, desktop.DisplayName, terms,
                     out var titleHits, out var appHits, out var score))
+            {
+                var detail = DetailFor(hWnd, face);
+
+                rows.Add(new Row
+                {
+                    IsWindow = true,
+                    WindowHandle = hWnd,
+                    DesktopId = desktopId,
+                    Display = title,
+                    Detail = detail,
+                    Accent = face.Accent,
+                    Icon = face.Icon,
+                    Face = face,
+                    Badge = desktop.DisplayName,
+                    IsHere = desktopId == current,
+                    TitleSegments = Highlight.Split(title, titleHits),
+                    DetailSegments = Highlight.Split(detail, appHits),
+                    Index = zOrder,
+                    Score = score
+                });
+            }
+
+            if (terms.Length > 0 && ObsidianTabs.IsObsidian(face.ProcessName))
+                rows.AddRange(BackgroundTabRows(hWnd, face, title, desktopId.Value, desktop.DisplayName,
+                    desktopId == current, terms, zOrder));
+
+            zOrder++;
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// A row for each tab behind the front one in an Obsidian window that the query
+    /// matches. The window title only names the front note, so without these a note open
+    /// in a back tab cannot be found at all. The front tab is skipped: the window row is it.
+    ///
+    /// At least one term has to land in the tab's own title. Otherwise "obs" alone, or the
+    /// name of the desktop, would list every tab of every Obsidian window.
+    /// </summary>
+    private IEnumerable<Row> BackgroundTabRows(
+        IntPtr hWnd, WindowFaces.Face face, string frontTitle, Guid desktopId, string desktopName,
+        bool isHere, string[] terms, int zOrder)
+    {
+        if (!_noteTabs.TryGetValue(hWnd, out var tabs))
+            _noteTabs[hWnd] = tabs = ObsidianTabs.ReadNotes(hWnd);
+
+        if (tabs is null)
+            yield break;
+
+        foreach (var tab in tabs)
+        {
+            if (tab.Front)
                 continue;
 
-            var detail = DetailFor(hWnd, face);
+            if (!terms.Any(t => tab.Title.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                continue;
 
-            rows.Add(new Row
+            if (!Matches(tab.Title, face.AppName, desktopName, terms, out var titleHits, out var appHits, out var score))
+                continue;
+
+            var detail = $"{face.AppName}  ·  tab behind “{frontTitle}”";
+
+            yield return new Row
             {
                 IsWindow = true,
                 WindowHandle = hWnd,
                 DesktopId = desktopId,
-                Display = title,
+                Display = tab.Title,
                 Detail = detail,
                 Accent = face.Accent,
                 Icon = face.Icon,
                 Face = face,
-                Badge = desktop.DisplayName,
-                IsHere = desktopId == current,
-                TitleSegments = Highlight.Split(title, titleHits),
+                Tab = tab,
+                Badge = desktopName,
+                IsHere = isHere,
+                TitleSegments = Highlight.Split(tab.Title, titleHits),
                 DetailSegments = Highlight.Split(detail, appHits),
-                Index = zOrder++,
-                Score = score
-            });
-        }
+                Index = zOrder,
 
-        return rows;
+                // Just under the same words on a front tab: a note already in view is the
+                // likelier thing meant when the same title is open in two places.
+                Score = score - 50
+            };
+        }
     }
 
     /// <summary>
@@ -1580,14 +1651,26 @@ public partial class PaletteWindow : Window
         }
         GridTabs.Visibility = _stage == Stage.Sort ? Visibility.Visible : Visibility.Collapsed;
 
-        TabsHeader.Text = tabs.Count == 1 ? "1 tab" : $"{tabs.Count} tabs";
-        Tabs.ItemsSource = tabs.Select(t => new TabLine
+        // On a back-tab search result the picture still shows the front tab, because that is
+        // what the window looks like until Enter switches it. Saying which tab Enter opens is
+        // what keeps the picture from reading as the wrong result.
+        var opening = (Items.SelectedItem as Row)?.Tab?.Title;
+
+        // Said in the header too: the list is cut off at the panel's bottom edge, and a tab
+        // far down an 11-tab strip is marked below the fold where nobody sees it.
+        TabsHeader.Text = (tabs.Count == 1 ? "1 tab" : $"{tabs.Count} tabs")
+            + (opening is not null ? $"  ·  Enter opens “{opening}”" : "");
+        Tabs.ItemsSource = tabs.Select(t =>
         {
-            Title = t.Title,
-            Tag = t.Active ? "in front" : "",
-            Weight = t.Active ? FontWeights.SemiBold : FontWeights.Normal,
-            Colour = t.Active ? text : dim,
-            Dot = t.Active ? accent : dim
+            var opens = opening is not null && t.Title == opening;
+            return new TabLine
+            {
+                Title = t.Title,
+                Tag = opens ? "Enter opens this" : t.Active ? "in front" : "",
+                Weight = t.Active || opens ? FontWeights.SemiBold : FontWeights.Normal,
+                Colour = t.Active || opens ? text : dim,
+                Dot = opens || (opening is null && t.Active) ? accent : dim
+            };
         }).ToList();
 
         TabsPanel.Visibility = Visibility.Visible;
@@ -1607,7 +1690,8 @@ public partial class PaletteWindow : Window
 
         foreach (var row in rows)
         {
-            if (row.IsWindow && row.WindowHandle == hWnd && row.Face is { } face)
+            // A background-tab row says which window it is in, not how many tabs that has.
+            if (row.IsWindow && row.WindowHandle == hWnd && row.Tab is null && row.Face is { } face)
                 row.SetDetail(DetailFor(hWnd, face));
         }
     }
@@ -2181,11 +2265,12 @@ public partial class PaletteWindow : Window
     private void OpenSelectedWindow()
     {
         if (Items.SelectedItem is Row { IsWindow: true } row)
-            OpenWindow(row.WindowHandle);
+            OpenWindow(row.WindowHandle, row.Tab);
     }
 
-    /// <summary>Switches to a window's desktop and focuses it, then closes.</summary>
-    private void OpenWindow(IntPtr hWnd)
+    /// <summary>Switches to a window's desktop and focuses it, then closes. With a background
+    /// Obsidian tab, that tab is brought to the front once the window has focus.</summary>
+    private void OpenWindow(IntPtr hWnd, ObsidianTabs.NoteTab? tab = null)
     {
         if (_closing)
             return;
@@ -2205,7 +2290,22 @@ public partial class PaletteWindow : Window
         try
         {
             if (_desktops.FocusWindow(hWnd, out var target, out var error))
+            {
                 RecordDeparture(target);
+
+                if (tab is not null)
+                    Task.Run(() =>
+                    {
+                        try
+                        {
+                            ObsidianTabs.SwitchTo(hWnd, tab);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warn($"could not switch Obsidian to \"{tab.Title}\": {ex.Message}");
+                        }
+                    });
+            }
             else
                 _reportError(error ?? "Could not focus that window.");
         }

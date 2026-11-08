@@ -457,6 +457,7 @@
                     <StackPanel>
                         <TextBlock x:Name="TabsHeader"
                                    FontSize="11"
+                                   TextTrimming="CharacterEllipsis"
                                    Margin="0,0,0,6"
                                    Foreground="{StaticResource DimBrush}"/>
                         <ItemsControl x:Name="Tabs">

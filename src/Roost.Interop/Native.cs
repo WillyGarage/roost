@@ -400,8 +400,11 @@ public static class Native
     // ---- synthetic keystrokes ---------------------------------------------
     //
     // Used for the operations that have no stable API: creating and closing
-    // desktops, and switching as a fallback when COM SwitchDesktop is unavailable.
+    // desktops, switching as a fallback when COM SwitchDesktop is unavailable, and
+    // bringing a background Obsidian tab to the front.
 
+    public const ushort VK_TAB = 0x09;
+    public const ushort VK_SHIFT = 0x10;
     public const ushort VK_CONTROL = 0x11;
     public const ushort VK_LWIN = 0x5B;
     public const ushort VK_LEFT = 0x25;

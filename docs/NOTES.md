@@ -628,6 +628,41 @@ Win+` is the same physical key on every layout. The parser already knew `Backtic
   no transparency, so the old "any ink?" test passed it. `IsBlank` now also rejects a frame
   whose 12x12 sample has no colour spread. Seen on Obsidian windows in the Comm mosaic.
 
+## Searching Obsidian's back tabs, 2026-11-08
+
+A window title only names the front note, so a note sitting in a back tab could not be found.
+The search now also matches every tab in `workspace.json` (already read for sort mode's tab
+counts) and gives each back tab that matches its own row: the tab's title, "Obsidian · tab
+behind <front note>", scored 50 under the same words on a front tab. A back-tab row needs at
+least one term in the tab's own title, or "obs" alone would list every tab Obsidian has open.
+The parsed file is cached until its write time changes, so a keystroke costs a stat, not a
+parse, across Bill's 17 popouts.
+
+Enter focuses the window, waits until it really has the foreground (keys sent earlier land
+on whatever had focus before, often the previous desktop's window), then waits again until
+`workspace.json`'s top-level `active` leaf is one of this window's tabs. That second wait is
+the expensive discovery: the go-to-tab keys act on Obsidian's *active tab*, which is
+vault-wide and follows window focus only after a delay. The first version pressed the keys
+120 ms after focus; Obsidian applied them to the popout Bill had used last and raised that
+one instead, leaving the target window behind it and untouched. Bringing a popout to the
+front with no click or keystroke did move `active` to it, and the file was rewritten about a
+second later, so polling the file is the signal. Then it presses Obsidian's default
+go-to-tab keys: Ctrl+1 to Ctrl+8, Ctrl+9 for the last tab, Ctrl+Tab and
+Ctrl+Shift+Tab to step to a ninth-or-later tab from the nearer end. Roost runs elevated and
+Obsidian does not, and input from higher to lower integrity is allowed, so this works where
+the test harnesses' synthetic input does not. Two cases only focus the window: the window is
+split into several tab groups (the keys act on the focused group and nothing outside
+Obsidian says which that is; the file's top-level `active` is vault-wide, not per window),
+or the vault's `hotkeys.json` rebinds any of those commands. If `active` has not moved within
+three seconds, no keys are sent: a key that lands on the wrong popout raises it.
+
+The obvious alternative, an `obsidian://open?vault=&file=` link, was not used: it opens the
+note in Obsidian's active window, not the one that already holds it. Not tested here; worth
+an experiment if the keystrokes ever prove fragile.
+
+Chrome's back tabs are the same idea through UI Automation and are not done; see the
+browser-tabs bullet below for the cost.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated

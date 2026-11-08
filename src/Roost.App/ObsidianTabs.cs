@@ -24,12 +24,37 @@ public static class ObsidianTabs
     private static string VaultsFile { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obsidian", "obsidian.json");
 
-    private sealed record Window(List<BrowserTabs.Tab> Tabs, int? X, int? Y, int? Width, int? Height);
+    private sealed record Window(List<Leaf> Tabs, int Groups, int? X, int? Y, int? Width, int? Height);
+
+    /// <summary>One tab as the layout file records it: which tab group of its window it sits
+    /// in, and where in that group's strip.</summary>
+    private sealed record Leaf(string Id, string Title, int Group, int Position, int GroupSize);
+
+    /// <summary>
+    /// A tab of an Obsidian window, with what it takes to bring it to the front.
+    /// <see cref="Position"/> counts from 0 within the tab's own group; <see cref="Switchable"/>
+    /// is false when the window is split into several groups, because Obsidian's go-to-tab
+    /// keys act on whichever group has focus, and nothing outside Obsidian says which that is.
+    /// <see cref="Layout"/> and <see cref="Siblings"/> say where to look, and which leaf ids
+    /// belong to this tab's window, so <see cref="SwitchTo"/> can tell when Obsidian has
+    /// caught up with which window is in use.
+    /// </summary>
+    public sealed record NoteTab(string Title, bool Front, int Position, int GroupSize, bool Switchable,
+        string Layout, IReadOnlySet<string> Siblings);
+
+    /// <summary>The parsed layout, kept until Obsidian rewrites the file. Read from the UI
+    /// thread on every keystroke of a search and from the preview workers, hence the lock.</summary>
+    private static readonly object CacheLock = new();
+    private static readonly Dictionary<string, (DateTime Written, List<Window> Windows)> Cache = new(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsObsidian(string processName) => processName.Equals("Obsidian", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The tabs of an Obsidian window, front one marked, or null when it cannot be worked out.</summary>
-    public static IReadOnlyList<BrowserTabs.Tab>? Read(IntPtr hWnd)
+    public static IReadOnlyList<BrowserTabs.Tab>? Read(IntPtr hWnd) =>
+        ReadNotes(hWnd)?.Select(t => new BrowserTabs.Tab(t.Title, t.Front)).ToList();
+
+    /// <summary>The same tabs with their positions, for searching them and switching to one.</summary>
+    public static IReadOnlyList<NoteTab>? ReadNotes(IntPtr hWnd)
     {
         try
         {
@@ -44,40 +69,30 @@ public static class ObsidianTabs
             if (vaultPath is null)
                 return null;
 
-            var layout = Path.Combine(vaultPath, ".obsidian", "workspace.json");
-            if (!File.Exists(layout))
+            var file = Path.Combine(vaultPath, ".obsidian", "workspace.json");
+            var windows = Layout(file);
+            if (windows is null)
                 return null;
-
-            using var doc = JsonDocument.Parse(File.ReadAllText(layout));
-            var root = doc.RootElement;
-
-            var windows = new List<Window>();
-
-            if (root.TryGetProperty("main", out var main))
-                windows.Add(new Window(Leaves(main), null, null, null, null));
-
-            if (root.TryGetProperty("floating", out var floating) && floating.TryGetProperty("children", out var popouts))
-            {
-                foreach (var popout in popouts.EnumerateArray())
-                    windows.Add(new Window(Leaves(popout), Int(popout, "x"), Int(popout, "y"), Int(popout, "width"), Int(popout, "height")));
-            }
 
             // The window that has the front note as one of its tabs; nearest on screen if
             // several do (the same note can be open in two popouts).
             Native.GetWindowRect(hWnd, out var rect);
 
-            var candidates = windows
+            var chosen = windows
                 .Where(w => w.Tabs.Any(t => t.Title.Equals(note, StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(w => w.X is null ? 1 : 0)
                 .ThenBy(w => Distance(w, rect))
-                .ToList();
+                .FirstOrDefault();
 
-            var chosen = candidates.FirstOrDefault();
             if (chosen is null)
                 return null;
 
+            var switchable = chosen.Groups == 1 && !TabKeysRebound(vaultPath);
+            var siblings = chosen.Tabs.Select(t => t.Id).ToHashSet();
+
             return chosen.Tabs
-                .Select(t => new BrowserTabs.Tab(t.Title, t.Title.Equals(note, StringComparison.OrdinalIgnoreCase)))
+                .Select(t => new NoteTab(t.Title, t.Title.Equals(note, StringComparison.OrdinalIgnoreCase),
+                    t.Position, t.GroupSize, switchable, file, siblings))
                 .ToList();
         }
         catch (Exception ex)
@@ -87,33 +102,202 @@ public static class ObsidianTabs
         }
     }
 
-    /// <summary>Every leaf under a layout node, in order: the tabs of a window.</summary>
-    private static List<BrowserTabs.Tab> Leaves(JsonElement node)
+    /// <summary>
+    /// Brings a background tab of an Obsidian window to the front, once that window has
+    /// focus. Call off the UI thread, after the window has been asked to come forward.
+    ///
+    /// Obsidian has no outside way to pick a tab in a given window: its open-note link opens
+    /// the note in the active window, not the one that already holds it, and with a dozen
+    /// popouts that is the wrong one more often than not. What it does have is go-to-tab keys,
+    /// on by default and acting on the tab strip of Obsidian's active tab: Ctrl+1 to Ctrl+8
+    /// for the first eight tabs, Ctrl+9 for the last, Ctrl+Tab and Ctrl+Shift+Tab to step. So
+    /// a tab past the eighth is reached from whichever of the eighth or the last is nearer.
+    /// </summary>
+    public static bool SwitchTo(IntPtr hWnd, NoteTab tab)
     {
-        var tabs = new List<BrowserTabs.Tab>();
-        Walk(node, tabs);
-        return tabs;
-    }
+        if (tab.Front || !tab.Switchable)
+            return false;
 
-    private static void Walk(JsonElement node, List<BrowserTabs.Tab> tabs)
-    {
-        if (node.ValueKind != JsonValueKind.Object)
-            return;
-
-        if (node.TryGetProperty("type", out var type) && type.GetString() == "leaf")
+        // Focus lands asynchronously, more so after a desktop switch. Keys sent before it
+        // arrives go to whatever had it before, so wait for the window to actually be in
+        // front.
+        var deadline = Environment.TickCount64 + 2000;
+        while (Native.GetForegroundWindow() != hWnd)
         {
-            var title = node.TryGetProperty("state", out var state) && state.TryGetProperty("title", out var t)
-                ? t.GetString()
-                : null;
+            if (Environment.TickCount64 > deadline)
+            {
+                Log.Warn($"Obsidian window 0x{hWnd:X} never came to the front; left on its front tab");
+                return false;
+            }
 
-            // A leaf without a title is an empty tab or a plugin view; still a tab.
-            tabs.Add(new BrowserTabs.Tab(string.IsNullOrWhiteSpace(title) ? "New tab" : title!, false));
-            return;
+            Thread.Sleep(50);
         }
 
-        if (node.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
-            foreach (var child in children.EnumerateArray())
-                Walk(child, tabs);
+        // In front is not enough. The go-to-tab keys act on Obsidian's active tab, which is
+        // vault-wide, and Obsidian moves it to a window that gains focus only some time after
+        // Windows does. Keys sent 120 ms after focus switched the previously used popout's tabs
+        // instead, and Obsidian raised that window over this one (2026-11-08). So wait until
+        // the layout file records the active tab inside this window: Obsidian wrote it about a
+        // second after a plain focus change, measured the same day.
+        deadline = Environment.TickCount64 + 3000;
+        while (!ActiveIsAmong(tab.Layout, tab.Siblings))
+        {
+            if (Environment.TickCount64 > deadline || Native.GetForegroundWindow() != hWnd)
+            {
+                Log.Warn($"Obsidian did not take 0x{hWnd:X} as its active window in time; left on its front tab");
+                return false;
+            }
+
+            Thread.Sleep(50);
+        }
+
+        var last = tab.GroupSize - 1;
+
+        if (tab.Position < 8)
+            Native.SendChord(Digit(tab.Position + 1), Native.VK_CONTROL);
+        else if (tab.Position == last)
+            Native.SendChord(Digit(9), Native.VK_CONTROL);
+        else if (tab.Position - 7 <= last - tab.Position)
+        {
+            Native.SendChord(Digit(8), Native.VK_CONTROL);
+            for (var i = 7; i < tab.Position; i++)
+                Native.SendChord(Native.VK_TAB, Native.VK_CONTROL);
+        }
+        else
+        {
+            Native.SendChord(Digit(9), Native.VK_CONTROL);
+            for (var i = last; i > tab.Position; i--)
+                Native.SendChord(Native.VK_TAB, Native.VK_CONTROL, Native.VK_SHIFT);
+        }
+
+        Log.Info($"switched Obsidian 0x{hWnd:X} to tab {tab.Position + 1} of {tab.GroupSize}");
+        return true;
+    }
+
+    /// <summary>Whether the layout file's active tab is one of these leaves.</summary>
+    private static bool ActiveIsAmong(string layout, IReadOnlySet<string> leaves)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(layout));
+            return doc.RootElement.TryGetProperty("active", out var active)
+                && active.GetString() is { } id && leaves.Contains(id);
+        }
+        catch (IOException)
+        {
+            // Obsidian mid-write. The next look will do.
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+        private static ushort Digit(int n) => (ushort)(0x30 + n);
+
+    /// <summary>
+    /// True when the vault has changed any of the go-to-tab or next/previous-tab keys. The
+    /// keystrokes above would then do something else, or nothing, so the window is only
+    /// focused. Any mention counts, including an empty binding that just removes the key.
+    /// </summary>
+    private static bool TabKeysRebound(string vaultPath)
+    {
+        try
+        {
+            var file = Path.Combine(vaultPath, ".obsidian", "hotkeys.json");
+            if (!File.Exists(file))
+                return false;
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.EnumerateObject().Any(p =>
+                p.Name.StartsWith("workspace:goto-tab-", StringComparison.Ordinal)
+                || p.Name is "workspace:goto-last-tab" or "workspace:next-tab" or "workspace:previous-tab");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"could not read Obsidian hotkeys: {ex.Message}");
+            return true;
+        }
+    }
+
+    /// <summary>Every window in a vault's layout file: the main one, then each popout.</summary>
+    private static List<Window>? Layout(string file)
+    {
+        if (!File.Exists(file))
+            return null;
+
+        var written = File.GetLastWriteTimeUtc(file);
+
+        lock (CacheLock)
+        {
+            if (Cache.TryGetValue(file, out var cached) && cached.Written == written)
+                return cached.Windows;
+        }
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(file));
+        var root = doc.RootElement;
+
+        var windows = new List<Window>();
+
+        if (root.TryGetProperty("main", out var main))
+            windows.Add(Describe(main, null, null, null, null));
+
+        if (root.TryGetProperty("floating", out var floating) && floating.TryGetProperty("children", out var popouts))
+        {
+            foreach (var popout in popouts.EnumerateArray())
+                windows.Add(Describe(popout, Int(popout, "x"), Int(popout, "y"), Int(popout, "width"), Int(popout, "height")));
+        }
+
+        lock (CacheLock)
+            Cache[file] = (written, windows);
+
+        return windows;
+    }
+
+    private static Window Describe(JsonElement node, int? x, int? y, int? width, int? height)
+    {
+        var tabs = new List<Leaf>();
+        var groups = 0;
+        Walk(node, tabs, ref groups);
+        return new Window(tabs, groups, x, y, width, height);
+    }
+
+    /// <summary>
+    /// Every leaf under a layout node, in order: the tabs of a window. Leaves live in "tabs"
+    /// nodes, one per tab group; a window split side by side has several.
+    /// </summary>
+    private static void Walk(JsonElement node, List<Leaf> tabs, ref int groups)
+    {
+        if (node.ValueKind != JsonValueKind.Object || !node.TryGetProperty("children", out var children)
+            || children.ValueKind != JsonValueKind.Array)
+            return;
+
+        var isGroup = node.TryGetProperty("type", out var type) && type.GetString() == "tabs";
+        var leaves = children.EnumerateArray()
+            .Where(c => c.TryGetProperty("type", out var t) && t.GetString() == "leaf")
+            .ToList();
+
+        if (isGroup || leaves.Count > 0)
+        {
+            var group = groups++;
+
+            for (var i = 0; i < leaves.Count; i++)
+            {
+                var title = leaves[i].TryGetProperty("state", out var state) && state.TryGetProperty("title", out var t)
+                    ? t.GetString()
+                    : null;
+
+                // A leaf without a title is an empty tab or a plugin view; still a tab.
+                var id = leaves[i].TryGetProperty("id", out var idProp) ? idProp.GetString() ?? "" : "";
+                tabs.Add(new Leaf(id, string.IsNullOrWhiteSpace(title) ? "New tab" : title!, group, i, leaves.Count));
+            }
+        }
+
+        foreach (var child in children.EnumerateArray())
+            if (!(child.TryGetProperty("type", out var t) && t.GetString() == "leaf"))
+                Walk(child, tabs, ref groups);
     }
 
     private static int? Int(JsonElement e, string name) =>
