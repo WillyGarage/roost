@@ -75,9 +75,16 @@ public partial class App : Application
 
         DispatcherUnhandledException += (_, args) =>
         {
+            args.Handled = true; // a resident tray app should survive a bad action
+
+            if (IsRenderThreadFailure(args.Exception))
+            {
+                RestartAfterRenderFailure(args.Exception);
+                return;
+            }
+
             Log.Error("unhandled UI exception", args.Exception);
             _tray?.ShowError($"Something went wrong: {args.Exception.Message}");
-            args.Handled = true; // a resident tray app should survive a bad action
         };
 
         _config = Config.Load();
@@ -721,6 +728,55 @@ public partial class App : Application
         _tray?.ShowError("Config reloaded.");
     }
 
+    // -----------------------------------------------------------------------
+    // recovering from a graphics driver reset
+    // -----------------------------------------------------------------------
+
+    /// <summary>WPF's UCEERR_RENDERTHREADFAILURE. See NOTES, "Graphics driver resets".</summary>
+    private const int RenderThreadFailure = unchecked((int)0x88980406);
+
+    /// <summary>Set once a restart is under way, so the burst of identical exceptions that
+    /// follows the first one (six inside a millisecond, in the log that found this) does
+    /// not start six replacements.</summary>
+    private bool _restarting;
+
+    /// <summary>Path of the replacement process to start from <see cref="OnExit"/>, after
+    /// the single-instance lock is released. Null on a normal exit.</summary>
+    private string? _restartWith;
+
+    private static bool IsRenderThreadFailure(Exception ex) =>
+        ex is System.Runtime.InteropServices.COMException { HResult: RenderThreadFailure };
+
+    /// <summary>
+    /// When the graphics driver resets, WPF's render thread dies with it and never comes
+    /// back: every later attempt to draw throws the same exception, so the palette is gone
+    /// until the process restarts. Nothing in-process recovers it. So restart: shut down
+    /// normally (which releases the hotkeys, the tray icon and the single-instance lock),
+    /// then start a fresh copy of this exe. A child of an elevated process is elevated, so
+    /// the replacement keeps the logon task's rights without going through the task.
+    /// </summary>
+    private void RestartAfterRenderFailure(Exception ex)
+    {
+        if (_restarting)
+            return;
+
+        // A driver that keeps failing would otherwise restart Roost in a tight loop. A copy
+        // that has not been up for a minute reports the error instead, and stays broken in
+        // the visible way rather than flickering the tray icon forever.
+        var uptime = DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime;
+        if (uptime < TimeSpan.FromMinutes(1))
+        {
+            Log.Error($"render thread failed {uptime.TotalSeconds:F0}s after start, not restarting again", ex);
+            _tray?.ShowError("Roost can't draw its window. The graphics driver may need a reboot.");
+            return;
+        }
+
+        _restarting = true;
+        _restartWith = Environment.ProcessPath;
+        Log.Error("render thread failed (graphics driver reset?), restarting", ex);
+        Shutdown();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         Log.Info("shutting down");
@@ -738,6 +794,19 @@ public partial class App : Application
 
         _singleInstance?.ReleaseMutex();
         _singleInstance?.Dispose();
+
+        if (_restartWith is not null)
+        {
+            try
+            {
+                var child = System.Diagnostics.Process.Start(_restartWith);
+                Log.Info($"started replacement, pid {child?.Id}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("could not start the replacement", ex);
+            }
+        }
 
         base.OnExit(e);
     }

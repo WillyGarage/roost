@@ -668,6 +668,38 @@ an experiment if the keystrokes ever prove fragile.
 Chrome's back tabs are the same idea through UI Automation and are not done; see the
 browser-tabs bullet below for the cost.
 
+## Graphics driver resets, 2026-12-17
+
+On 2026-12-16 at 8:33 AM the NVIDIA driver crashed and recovered (System log, `nvlddmkm`
+events 14 and 153). Roost had been running since 12-11 and looked fine: the tray icon was
+there and the three-minute sweep kept logging. But the next hotkey press, half an hour later,
+threw `COMException: UCEERR_RENDERTHREADFAILURE (0x88980406)` from `HwndTarget`, and so did
+every press after it for the next day. The palette never appeared; the user saw "Something
+went wrong" toasts.
+
+WPF does not recover from this. The render thread (the one that composites every WPF window
+in the process) dies with the device, and the media context stays bound to the dead channel,
+so every later resize, layout or flush rethrows. Swallowing the exception, which the
+dispatcher handler always did, only keeps a process alive that can no longer draw. The only
+cure is a new process.
+
+So `App.RestartAfterRenderFailure` shuts down cleanly and `OnExit` starts a fresh copy of the
+exe once the single-instance lock is released. Points that were decided rather than obvious:
+
+- **The replacement inherits elevation** because it is a child of the elevated process. It
+  does not go back through the logon task; the task just shows as ended, which nothing reads.
+- **The failure arrives in bursts** (six inside a millisecond), so a flag stops the burst
+  starting six replacements.
+- **No restart within a minute of starting.** A driver that stays broken would otherwise
+  loop forever. A copy that fails that early reports once and stays down.
+- **The failure is only noticed on the next draw.** The palette is not on screen between
+  uses, so nothing throws at the moment of the reset. The first hotkey press after a reset
+  still fails once; the restart takes about two seconds and the press after that works.
+  Catching it earlier would mean listening for device loss, which WPF does not expose.
+- **Software rendering was not chosen** (`RenderOptions.ProcessRenderMode`), though it would
+  sidestep the GPU entirely: the palette's layered window and its animations are exactly
+  where software rendering costs most, to cover an event seen once in three months.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated
