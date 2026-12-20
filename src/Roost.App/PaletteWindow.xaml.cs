@@ -252,6 +252,9 @@ public partial class PaletteWindow : Window
     /// <summary>Set while F4 has given another window the foreground; Deactivated is ignored.</summary>
     private bool _peeking;
 
+    /// <summary>When ShowPalette ran; lets the Deactivated log say how long the palette lasted.</summary>
+    private DateTime _shownAt = DateTime.UtcNow;
+
     /// <summary>Sort mode: windows asked to close. Hidden from the queue at once, since an
     /// app takes a moment to go and may first ask about unsaved work.</summary>
     private readonly HashSet<IntPtr> _closed = [];
@@ -401,8 +404,13 @@ public partial class PaletteWindow : Window
 
         // F4 hands the foreground to another window on purpose for a moment; that must not
         // read as the user clicking away.
+        // Logged because a palette that opens and is gone before the user sees it leaves
+        // nothing else behind (2026-12-20: every press closed it within moments, no error).
         Deactivated += (_, _) =>
         {
+            var fg = Native.GetForegroundWindow();
+            Log.Info($"palette deactivated after {(DateTime.UtcNow - _shownAt).TotalMilliseconds:F0} ms, " +
+                     $"peeking={_peeking}, foreground now 0x{fg:X} \"{Native.GetWindowTitle(fg)}\"");
             if (!_peeking)
                 Cancel();
         };
@@ -3655,9 +3663,15 @@ public partial class PaletteWindow : Window
         PrepareHeight();
         Reposition();
 
-        Activate();
+        _shownAt = DateTime.UtcNow;
+        var activated = Activate();
         Query.Focus();
         Keyboard.Focus(Query);
+
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var fg = Native.GetForegroundWindow();
+        Log.Info($"palette shown: visible={IsVisible}, at {Left:F0},{Top:F0} {ActualWidth:F0}x{ActualHeight:F0}, " +
+                 $"activated={activated}, foreground is palette={fg == handle} (0x{fg:X})");
     }
 
     private static string Trim(string s, int max) =>

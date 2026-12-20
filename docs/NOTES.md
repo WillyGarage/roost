@@ -700,6 +700,20 @@ exe once the single-instance lock is released. Points that were decided rather t
   sidestep the GPU entirely: the palette's layered window and its animations are exactly
   where software rendering costs most, to cover an event seen once in three months.
 
+### A second kind of dead palette, 2026-12-20
+
+Three days into the restarted process, every hotkey press logged the open as normal
+(`hotkey MoveWindow`, `palette height`) and then the palette was simply gone: no window
+visible, no exception, no `UCEERR` line, and no display-driver event in the System log.
+Each press built a fresh `PaletteWindow`, which means the previous one had already closed,
+so it was most likely shown and immediately deactivated (the `Deactivated` handler cancels
+silently). A restart of the process fixed it; the cause was not found.
+
+Nothing in the log could tell these cases apart, so `ShowPalette` now logs whether the
+window is visible, where it landed, whether `Activate` succeeded and whether it really holds
+the foreground, and `Deactivated` logs how long the palette lived and what took the
+foreground. If it recurs, those two lines are the place to start.
+
 ## Deferred / known limitations
 
 - **Elevation. UNVERIFIED.** The assumption is that moving a window owned by an elevated
